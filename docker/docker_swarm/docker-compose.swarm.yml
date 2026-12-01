@@ -386,7 +386,7 @@ services:
       restart_policy:
         condition: any
   zeek:
-    image: "${HAMSTRING_IMAGE_REGISTRY:-ghcr.io/astraos-de}/hamstring-zeek:${HAMSTRING_ZEEK_IMAGE_TAG:-2.0.5}"
+    image: "${HAMSTRING_IMAGE_REGISTRY:-ghcr.io/astraos-de}/hamstring-zeek:${HAMSTRING_ZEEK_IMAGE_TAG:-2.0.6}"
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -400,6 +400,9 @@ services:
       # environment.kafka_brokers[*].node_ip/external_port.
       CONTAINER_NAME: "${ZEEK_CONTAINER_NAME:-zeek}"
       HAMSTRING_ZEEK_KAFKA_WAIT_INTERVAL_SECONDS: "${HAMSTRING_ZEEK_KAFKA_WAIT_INTERVAL_SECONDS:-5}"
+      HAMSTRING_ZEEK_KAFKA_OUTAGE_THRESHOLD_SECONDS: "${HAMSTRING_ZEEK_KAFKA_OUTAGE_THRESHOLD_SECONDS:-15}"
+      HAMSTRING_ZEEK_KAFKA_RECOVERY_STABILITY_SECONDS: "${HAMSTRING_ZEEK_KAFKA_RECOVERY_STABILITY_SECONDS:-30}"
+      HAMSTRING_ZEEK_ZEEKCTL_TIMEOUT_SECONDS: "${HAMSTRING_ZEEK_ZEEKCTL_TIMEOUT_SECONDS:-60}"
     logging: *default-logging
     deploy:
       mode: replicated
