@@ -824,6 +824,41 @@ Application service variables
      - ``zeek``
      - Container name passed to the Zeek image.
 
+Zeek recovery
+^^^^^^^^^^^^^
+
+Compose and Swarm pass these settings to the Zeek supervisor. Values must be
+positive integers in seconds. The supervisor checks and restarts missing Zeek
+processes even when Kafka's TCP ports remain reachable. A sustained Kafka outage
+or a failed Zeek health check schedules a full worker recycle once Kafka has
+been stable for the configured recovery period. Failed recycles are retried
+after another stability period.
+
+.. list-table:: Zeek recovery variables
+   :header-rows: 1
+   :widths: 40 15 45
+
+   * - Variable
+     - Default
+     - Description
+   * - ``HAMSTRING_ZEEK_KAFKA_WAIT_INTERVAL_SECONDS``
+     - ``5``
+     - Interval between broker readiness and live Zeek health checks.
+   * - ``HAMSTRING_ZEEK_KAFKA_OUTAGE_THRESHOLD_SECONDS``
+     - ``15``
+     - Kafka outage duration that schedules a full worker recycle after recovery.
+   * - ``HAMSTRING_ZEEK_KAFKA_RECOVERY_STABILITY_SECONDS``
+     - ``30``
+     - Kafka stability period before recycling workers or retrying a failed recycle.
+   * - ``HAMSTRING_ZEEK_ZEEKCTL_TIMEOUT_SECONDS``
+     - ``60``
+     - Deadline for each ``zeekctl`` command, including shutdown.
+
+These settings require a Zeek image containing the recovery supervisor changes.
+The patched Kafka writer terminates Zeek on delivery or enqueue failures so the
+supervisor can restart it. Recovery resumes capture; packets lost during an
+outage are not buffered for replay.
+
 Image variables
 ^^^^^^^^^^^^^^^
 
