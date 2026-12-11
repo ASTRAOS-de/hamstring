@@ -1,12 +1,12 @@
-from src.detector.detector import DetectorBase
-import numpy as np
 from collections import defaultdict
 from datetime import datetime, timedelta
 
 from src.base.log_config import get_logger
+from src.base.voting import SlidingWindowVoting
+from src.detector.detector import DetectorBase
 from src.detector.plugins.domainator_utils import (
-    strip_domain,
     get_domainator_features,
+    strip_domain,
 )
 
 module_name = "data_analysis.detector"
@@ -42,7 +42,8 @@ class DomainatorDetector(DetectorBase):
 
         Args:
             detector_config (dict): Configuration dictionary containing detector-specific
-                parameters including base_url, model, checksum, and threshold.
+                parameters including base_url, model, checksum, threshold,
+                vote_window_count, and vote_threshold.
             consume_topic (str): Kafka topic from which the detector will consume messages.
         """
         self.model_base_url = detector_config["base_url"]
@@ -54,9 +55,19 @@ class DomainatorDetector(DetectorBase):
         self.expiry_check_interval = timedelta(
             hours=detector_config.get("expiry_check_interval_hours", 1)
         )
+        self.voting = SlidingWindowVoting(
+            detector_config.get("vote_window_count", 1),
+            detector_config.get("vote_threshold", 0.5),
+        )
 
         self.message_queues = defaultdict(
-            lambda: defaultdict(lambda: {"timestamp": None, "messages": []})
+            lambda: defaultdict(
+                lambda: {
+                    "timestamp": None,
+                    "messages": [],
+                    "votes": self.voting.new_history(),
+                }
+            )
         )
         self.latest_message_timestamp = None
         self.latest_expiry_timestamp = None
@@ -143,24 +154,24 @@ class DomainatorDetector(DetectorBase):
             ):
                 self.latest_message_timestamp = datetime_timestamp
 
-            # currently receives 1 message batch at a time iterates over it and adds to the queue
-            # right now let's say we fetch 100 messages in a batch, we iterate over the messages to add to the dict, worst case: 97 predictions necessary (len of 3, sliding window over all 100 messsages)
-            # adds up over time as no reset of the dict happens --> at worst 100 diffrerent domains in a batch --> 100 predicitons + 100 predictions in downstream detectors!
-            # ---> too much
-            # improvement suggestion: try to predict only at the end for each domain seen in the batch IF len > 3. If prediction happened maybe clear the queue ? --> suboptimal for no sliding window approach
-            # further improvement: kafka partitoin key shold not be src_ip but rather domain name --> make adjustable for other detectors as well !!
-
             if len(message_queue["messages"]) >= self.requests_detect_threshold:
                 y_pred = self.predict(message_queue["messages"])
                 logger.info(f"Prediction: {y_pred}")
-                if (
-                    y_pred["malicious"] == max(y_pred.values())
-                    and y_pred["malicious"] > self.threshold
-                ):
+                malicious_probability = y_pred["malicious"]
+                is_malicious = (
+                    malicious_probability == max(y_pred.values())
+                    and malicious_probability > self.threshold
+                )
+                vote_fraction = self.voting.record(message_queue["votes"], is_malicious)
+                if vote_fraction is not None:
                     logger.info("Append malicious request domain to warning.")
                     warning = {
                         "request": message_queue["messages"].copy(),
-                        "probability": float(y_pred["malicious"]),
+                        "probability": (
+                            float(malicious_probability)
+                            if self.voting.window_count == 1
+                            else vote_fraction
+                        ),
                         "name": self.name,
                         "sha256": self.checksum,
                     }

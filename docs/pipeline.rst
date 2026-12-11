@@ -895,8 +895,11 @@ Domainator Detector
 ...................
 The :class:`DomainatorDetector` consumes anomalous batches of requests.
 It identifies potential data exfiltration and command & control on the subdomain level by analyzing characteristics of the subdomains.
-Messages are grouped by domain into fixed-size windows to allow for sequential anomaly detection. The detector leverages machine learning based on statistical and linguistic features from the domain name
+Messages are grouped by source IP and domain into overlapping windows. The detector leverages machine learning based on statistical and linguistic features from the domain name
 including label lengths, character frequencies, entropy measures, and counts of different character types across domain name levels.
+Each classified window casts one vote. A window votes for tunneling when malicious is a highest-scoring class and its probability exceeds ``threshold``.
+Once ``vote_window_count`` windows are available, the detector includes the newest request window in an alert whenever the fraction of positive votes across those recent windows exceeds ``vote_threshold``.
+For multi-window voting the alert score is the positive vote fraction. With one window the alert score is the model's malicious probability.
 
 Domainator Attributor
 .....................

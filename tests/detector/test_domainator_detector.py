@@ -131,6 +131,7 @@ class TestDomainatorDetector(unittest.TestCase):
         ):
             sut.detect()
             self.assertNotEqual([], sut.warnings)
+            self.assertEqual(sut.warnings[0]["probability"], 0.99)
 
     def test_detect_snapshots_each_warning_request(self):
         sut = self._create_detector()
@@ -173,6 +174,70 @@ class TestDomainatorDetector(unittest.TestCase):
             ["1", "2", "3", "4"],
             [message["logline_id"] for message in message_queues["messages"]],
         )
+
+    def test_detect_uses_strict_majority_of_recent_windows_across_batches(self):
+        sut = self._create_detector(
+            detector_config_overrides={
+                "threshold": 0.8,
+                "vote_window_count": 10,
+                "vote_threshold": 0.5,
+            }
+        )
+        positive = {"legitimate": 0.1, "malicious": 0.9}
+        negative = {"legitimate": 0.3, "malicious": 0.7}
+        predictions = [negative] * 2 + [positive] * 5 + [negative] * 3
+        predictions += [positive, negative, negative]
+        messages = [{**DEFAULT_DATA, "logline_id": str(index)} for index in range(70)]
+
+        with patch.object(sut, "predict", side_effect=predictions) as predict:
+            for start, end, expected_score in [
+                (0, 50, None),  # Nine windows have voted.
+                (50, 55, None),  # Five of the first ten voted for tunneling.
+                (55, 60, 0.6),
+                (60, 65, 0.6),  # The latest vote is negative and the majority holds.
+                (65, 70, None),  # The oldest positive vote leaves the history.
+            ]:
+                with self.subTest(end=end):
+                    sut.messages = messages[start:end]
+                    sut.detect()
+
+                    if expected_score is None:
+                        self.assertEqual(sut.warnings, [])
+                    else:
+                        self.assertEqual(len(sut.warnings), 1)
+                        self.assertEqual(sut.warnings[0]["probability"], expected_score)
+                        self.assertEqual(
+                            sut.warnings[0]["request"], messages[end - 10 : end]
+                        )
+                    sut.clear_data()
+
+        self.assertEqual(predict.call_count, len(predictions))
+
+    def test_detect_keeps_vote_history_per_source_and_domain_until_expiry(self):
+        sut = self._create_detector(detector_config_overrides={"vote_window_count": 2})
+        first = {**DEFAULT_DATA, "domain_name": "a.example.org"}
+        other_domain = {**first, "domain_name": "a.example.com"}
+        other_source = {**first, "src_ip": "192.168.0.168"}
+        later = {**first, "ts": "2011-08-17T17:00:00"}
+        advance_clock = {**other_domain, "ts": later["ts"]}
+
+        with patch.object(
+            sut, "predict", return_value={"legitimate": 0.01, "malicious": 0.99}
+        ):
+            sut.messages = [first] * 10 + [other_domain] * 10 + [other_source] * 10
+            sut.detect()
+            self.assertEqual(sut.warnings, [])
+            sut.clear_data()
+
+            sut.messages = [advance_clock]
+            sut.detect()
+            self.assertEqual(sut.warnings, [])
+            self.assertNotIn("example.org", sut.message_queues[first["src_ip"]])
+            sut.clear_data()
+
+            sut.messages = [later] * 10
+            sut.detect()
+            self.assertEqual(sut.warnings, [])
 
     def test_predict_calls_model(self):
         """Test that predict method correctly uses the model with features."""

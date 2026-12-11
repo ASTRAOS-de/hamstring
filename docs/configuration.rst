@@ -540,6 +540,12 @@ To entirely skip the anomaly detection phase, you can set ``inspector_module_nam
    * - threshold
      - ``0.5``
      - Threshold for the detector's classification.
+   * - vote_window_count
+     - ``1`` if omitted
+     - Number of recent model windows Domainator uses for each source IP and domain. The bundled config uses ``10``. A decision requires this many classified windows.
+   * - vote_threshold
+     - ``0.5``
+     - The fraction of windows that vote for tunneling must exceed this value. Values range from ``0`` to ``1``. With ten windows and a threshold of ``0.5``, at least six windows must vote for tunneling.
    * - domain_expiration_hours
      - ``1``
      - Domainator only: discard source/domain windows that have been inactive for more than this many hours, measured using observed message timestamps rather than wall-clock time.

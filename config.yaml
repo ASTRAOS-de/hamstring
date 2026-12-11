@@ -201,6 +201,8 @@ pipeline:
       checksum: a4aac4c585f1e614c3cf0d737e80b960c5de6e87b253f7cdd07125d9ce486476
       base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
       threshold: 0.5
+      vote_window_count: 10
+      vote_threshold: 0.5
       consume_from: inspector
       inspector_name: "domainator_inspector"
       next_detectors:
