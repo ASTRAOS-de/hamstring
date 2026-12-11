@@ -1,7 +1,7 @@
 name: Publish Docker Images (main)
 
 on:
-  pull_request_target:
+  pull_request:
     types: [ closed ]
     branches: [ "main" ]
 
@@ -11,7 +11,9 @@ env:
 jobs:
   bump-version:
     name: Bump VERSION file
-    if: github.event.pull_request.merged == true
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write   # needed to push back VERSION + Git tag
@@ -29,13 +31,9 @@ jobs:
 
       - name: Detect source branch and bump version
         id: bump
+        env:
+          SOURCE: ${{ github.event.pull_request.head.ref }}
         run: |
-          SOURCE="${{ github.event.pull_request.head.ref }}"
-
-          if [[ -z "$SOURCE" ]]; then
-            SOURCE="unknown"
-            echo "::warning::Could not detect source branch from pull request metadata; defaulting to 'unknown' (no bump)."
-          fi
           echo "Detected source branch: ${SOURCE}"
 
           # ── Read and parse current VERSION ──────────────────────────────────
@@ -112,7 +110,6 @@ jobs:
 
   build-and-push:
     name: Build & Push ${{ matrix.container }}
-    if: github.event.pull_request.merged == true
     needs: bump-version
     runs-on: ubuntu-latest
     strategy:
