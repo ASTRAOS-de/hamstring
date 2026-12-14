@@ -33,6 +33,8 @@ services:
     environment:
       - GROUP_ID=log_filtering
       - HAMSTRING_WAIT_FOR=kafka
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-hamstring}
 
   inspector:
     image: "${HAMSTRING_IMAGE_REGISTRY:-ghcr.io/astraos-de}/hamstring-inspector:${HAMSTRING_INSPECTOR_IMAGE_TAG:-v2.4.0}"

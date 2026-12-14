@@ -6,12 +6,14 @@ from dataclasses import asdict
 import marshmallow_dataclass
 
 sys.path.append(os.getcwd())
-from src.monitoring.clickhouse_batch_sender import (
+from src.base.clickhouse_client import (
     CLICKHOUSE_CONNECT_TIMEOUT_SECONDS,
     CLICKHOUSE_OPERATION_TIMEOUT_SECONDS,
+    create_clickhouse_client,
+)
+from src.monitoring.clickhouse_batch_sender import (
     ClickHouseBatchSender,
     ClickHouseUnavailable,
-    create_clickhouse_client,
 )
 from src.base.kafka import (
     KafkaConsumerMembershipLost,
@@ -33,9 +35,6 @@ module_name = "monitoring.agent"
 CONFIG = setup_config()
 RETRY_SETTINGS = load_retry_settings(CONFIG)
 CREATE_TABLES_DIRECTORY = "docker/create_tables"  # TODO: Get from config
-CLICKHOUSE_HOSTNAME = CONFIG["environment"]["monitoring"]["clickhouse_server"][
-    "hostname"
-]
 MONITORING_CONSUMER_CONFIG = CONFIG["pipeline"]["monitoring"]["kafka_consumer"]
 MONITORING_CONSUMER_BATCH_SIZE = max(1, int(MONITORING_CONSUMER_CONFIG["batch_size"]))
 MONITORING_CONSUMER_TIMEOUT_MS = max(0, int(MONITORING_CONSUMER_CONFIG["timeout_ms"]))

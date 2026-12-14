@@ -2,5 +2,5 @@ PyYAML
 colorlog
 confluent-kafka
 marshmallow_dataclass
-clickhouse_connect
+clickhouse_connect[sqlalchemy]
 tldextract

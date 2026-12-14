@@ -62,12 +62,18 @@ class TestInit(unittest.TestCase):
             patch("src.monitoring.clickhouse_batch_sender.BATCH_SIZE", 50),
             patch("src.monitoring.clickhouse_batch_sender.BATCH_TIMEOUT", 0.5),
             patch(
-                "src.monitoring.clickhouse_batch_sender.CLICKHOUSE_HOSTNAME",
+                "src.base.clickhouse_client.CLICKHOUSE_HOSTNAME",
                 "test_name",
             ),
-            patch(
-                "src.monitoring.clickhouse_batch_sender.clickhouse_connect"
-            ) as mock_clickhouse_connect,
+            patch("src.base.clickhouse_client.CLICKHOUSE_HTTP_PORT", 18123),
+            patch.dict(
+                "os.environ",
+                {
+                    "CLICKHOUSE_USER": "test_user",
+                    "CLICKHOUSE_PASSWORD": "test_password",
+                },
+            ),
+            patch("src.base.clickhouse_client.get_client") as mock_get_client,
         ):
             sut = ClickHouseBatchSender()
 
@@ -78,14 +84,17 @@ class TestInit(unittest.TestCase):
         self.assertIsNone(sut.timer)
         self.assertIsNotNone(sut.lock)
         self.assertEqual({key: [] for key in sut.tables}, sut.batch)
+        self.assertEqual(mock_get_client.call_args.kwargs["host"], "test_name")
+        self.assertEqual(mock_get_client.call_args.kwargs["port"], 18123)
+        self.assertEqual(mock_get_client.call_args.kwargs["username"], "test_user")
+        self.assertEqual(mock_get_client.call_args.kwargs["password"], "test_password")
+        self.assertNotIn("query_retries", mock_get_client.call_args.kwargs)
 
     @patch("src.base.retry.time.sleep", return_value=None)
     def test_retries_until_clickhouse_is_available(self, mock_sleep):
         client = Mock()
-        with patch(
-            "src.monitoring.clickhouse_batch_sender.clickhouse_connect"
-        ) as mock_clickhouse_connect:
-            mock_clickhouse_connect.get_client.side_effect = [
+        with patch("src.base.clickhouse_client.get_client") as mock_get_client:
+            mock_get_client.side_effect = [
                 RuntimeError("clickhouse unavailable"),
                 client,
             ]
@@ -93,13 +102,13 @@ class TestInit(unittest.TestCase):
             sut = ClickHouseBatchSender()
 
         self.assertEqual(client, sut._client)
-        self.assertEqual(2, mock_clickhouse_connect.get_client.call_count)
+        self.assertEqual(2, mock_get_client.call_count)
         mock_sleep.assert_called()
 
 
 class TestDel(unittest.TestCase):
     def setUp(self):
-        with patch("src.monitoring.clickhouse_batch_sender.clickhouse_connect"):
+        with patch("src.base.clickhouse_client.get_client"):
             self.sut = ClickHouseBatchSender()
 
     def test_del(self):
@@ -115,7 +124,7 @@ class TestDel(unittest.TestCase):
 
 class TestAdd(unittest.TestCase):
     def setUp(self):
-        with patch("src.monitoring.clickhouse_batch_sender.clickhouse_connect"):
+        with patch("src.base.clickhouse_client.get_client"):
             self.sut = ClickHouseBatchSender()
 
     def test_single_list_with_starting_timer(self):
@@ -161,7 +170,7 @@ class TestAdd(unittest.TestCase):
         mock_start_timer.assert_not_called()
 
     def test_timer_can_be_disabled_for_explicit_batch_management(self):
-        with patch("src.monitoring.clickhouse_batch_sender.clickhouse_connect"):
+        with patch("src.base.clickhouse_client.get_client"):
             sut = ClickHouseBatchSender(use_timer=False)
         test_table_name = "test_table"
         sut.tables = {test_table_name: Table(test_table_name, {})}
@@ -227,7 +236,7 @@ class TestAdd(unittest.TestCase):
 
 class TestInsert(unittest.TestCase):
     def setUp(self):
-        with patch("src.monitoring.clickhouse_batch_sender.clickhouse_connect"):
+        with patch("src.base.clickhouse_client.get_client"):
             self.sut = ClickHouseBatchSender()
 
     def test_filled_batch(self):
@@ -301,7 +310,7 @@ class TestInsert(unittest.TestCase):
 
 class TestInsertAll(unittest.TestCase):
     def setUp(self):
-        with patch("src.monitoring.clickhouse_batch_sender.clickhouse_connect"):
+        with patch("src.base.clickhouse_client.get_client"):
             self.sut = ClickHouseBatchSender()
 
     def test_successful(self):
@@ -340,7 +349,7 @@ class TestInsertAll(unittest.TestCase):
 
 class TestStartTimer(unittest.TestCase):
     def setUp(self):
-        with patch("src.monitoring.clickhouse_batch_sender.clickhouse_connect"):
+        with patch("src.base.clickhouse_client.get_client"):
             self.sut = ClickHouseBatchSender()
 
     def test_without_existing_timer(self):

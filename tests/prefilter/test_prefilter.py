@@ -1,11 +1,19 @@
 import datetime
+import json
 import unittest
 import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch, AsyncMock, call
 
 from src.base.data_classes.batch import Batch
 from src.base.kafka import KafkaMessageFetchException
-from src.prefilter.prefilter import Prefilter, main
+from src.prefilter.prefilter import (
+    DNSAllowlistPrefilter,
+    Prefilter,
+    build_prefilter_worker,
+    main,
+)
 
 
 class TestBootstrapPrefilteringProcess(unittest.TestCase):
@@ -217,6 +225,82 @@ class TestBootstrapPrefilteringProcess(unittest.TestCase):
             if call.args and call.args[0].get("status") == "filtered_out"
         ]
         self.assertEqual(2, len(filtered_out_events))
+
+    @patch("src.prefilter.prefilter.ExactlyOnceKafkaConsumeHandler")
+    @patch("src.prefilter.prefilter.ExactlyOnceKafkaProduceHandler")
+    @patch("src.prefilter.prefilter.ClickHouseKafkaSender")
+    def test_dns_allowlist_marks_benign_and_skips_downstream(
+        self, mock_clickhouse, mock_produce_handler, mock_consume_handler
+    ):
+        benign = {
+            "logline_id": str(uuid.uuid4()),
+            "domain_name": "a.b.safe.example.org",
+        }
+        forwarded = {"logline_id": str(uuid.uuid4()), "domain_name": "new.example.org"}
+        irrelevant = {"logline_id": str(uuid.uuid4()), "domain_name": "example.org"}
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "allowlist.txt"
+            path.write_text("safe.example.org\n")
+            sut = build_prefilter_worker(
+                validation_config=[
+                    ["ts", "Timestamp", "%Y-%m-%dT%H:%M:%S"],
+                    ["src_ip", "IpAddress"],
+                ],
+                consume_topic="dns_topic",
+                produce_topics=["inspector_topic"],
+                relevance_function_name="check_domainator_relevance",
+                prefilter_name="domainator_filter",
+                dns_allowlist_config={"enabled": True, "files": [path]},
+            )
+            assert isinstance(sut, DNSAllowlistPrefilter)
+            sut.batch_id = uuid.uuid4()
+            sut.begin_timestamp = sut.end_timestamp = datetime.datetime.now()
+            sut.unfiltered_data = [benign, forwarded, irrelevant]
+            sut.check_data_relevance_using_rules()
+            sut.send_filtered_data()
+
+        events = [
+            entry.args[0]
+            for entry in sut.logline_timestamps.insert.call_args_list
+            if "logline_id" in entry.args[0]
+        ]
+        assert [(str(event["logline_id"]), event["status"]) for event in events] == [
+            (benign["logline_id"], "benign"),
+            (irrelevant["logline_id"], "filtered_out"),
+        ]
+        assert all(not event["is_active"] for event in events)
+        assert sut.filtered_data == [forwarded]
+        sut.kafka_produce_handler.produce.assert_called_once()
+        assert json.loads(sut.kafka_produce_handler.produce.call_args.kwargs["data"])[
+            "data"
+        ] == [forwarded]
+
+        sut.clear_data()
+        sut.unfiltered_data = [benign]
+        sut.check_data_relevance_using_rules()
+        sut.send_filtered_data()
+        sut.kafka_produce_handler.produce.assert_called_once()
+
+    @patch("src.prefilter.prefilter.ExactlyOnceKafkaConsumeHandler")
+    @patch("src.prefilter.prefilter.ExactlyOnceKafkaProduceHandler")
+    @patch("src.prefilter.prefilter.ClickHouseKafkaSender")
+    def test_disabled_allowlist_uses_standard_prefilter(
+        self, mock_clickhouse, mock_produce_handler, mock_consume_handler
+    ):
+        sut = build_prefilter_worker(
+            validation_config=[
+                ["ts", "Timestamp", "%Y-%m-%dT%H:%M:%S"],
+                ["src_ip", "IpAddress"],
+            ],
+            consume_topic="dns_topic",
+            produce_topics=["inspector_topic"],
+            relevance_function_name="check_domainator_relevance",
+            prefilter_name="domainator_filter",
+            dns_allowlist_config={"enabled": False, "files": ["missing.txt"]},
+        )
+
+        assert type(sut) is Prefilter
 
     @patch("src.prefilter.prefilter.logger")
     @patch("src.prefilter.prefilter.LoglineHandler")
@@ -930,6 +1014,43 @@ class TestMainFunction(unittest.IsolatedAsyncioTestCase):
             await main()
 
         mock_start_workers.assert_awaited_once()
+
+    @patch("src.prefilter.prefilter.build_prefilter_worker")
+    @patch(
+        "src.prefilter.prefilter.start_pipeline_worker_replicas", new_callable=AsyncMock
+    )
+    async def test_main_routes_allowlist_only_to_configured_workers(self, start, build):
+        settings = {"enabled": True, "files": ["allowlist.txt"]}
+        prefilters = [
+            self.pf[0],
+            {
+                **self.pf[0],
+                "name": "domainator_filter",
+                "collector_name": "domainator_collector",
+                "dns_allowlist": settings,
+            },
+            {**self.pf[0], "name": "http_filter", "collector_name": "http"},
+        ]
+        collectors = [
+            {"name": name, "protocol_base": protocol, "required_log_information": []}
+            for name, protocol in [
+                ("dga_collector", "dns"),
+                ("domainator_collector", "dns"),
+                ("http", "http"),
+            ]
+        ]
+        with (
+            patch("src.prefilter.prefilter.PREFILTERS", prefilters),
+            patch("src.prefilter.prefilter.COLLECTORS", collectors),
+        ):
+            await main()
+
+        for expected, worker in zip(
+            [None, settings, None], start.await_args_list, strict=True
+        ):
+            assert worker.kwargs["process_args"][-1] == expected
+            worker.kwargs["worker_factory"]("test")
+            assert build.call_args.kwargs["dns_allowlist_config"] == expected
 
     # @patch("src.prefilter.prefilter.logger")
     # @patch("src.prefilter.prefilter.Prefilter")

@@ -44,6 +44,8 @@ services:
     environment:
       - GROUP_ID=log_filtering
       - HAMSTRING_WAIT_FOR=kafka
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-hamstring}
   inspector:
     build:
       context: ../../..

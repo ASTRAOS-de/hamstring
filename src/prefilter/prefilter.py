@@ -4,7 +4,6 @@ import sys
 import uuid
 import asyncio
 import marshmallow_dataclass
-from collections import defaultdict
 
 sys.path.append(os.getcwd())
 from src.base.clickhouse_kafka_sender import ClickHouseKafkaSender
@@ -56,7 +55,11 @@ class Prefilter:
     """
 
     def __init__(
-        self, validation_config, consume_topic, produce_topics, relevance_function_name
+        self,
+        validation_config,
+        consume_topic,
+        produce_topics,
+        relevance_function_name,
     ):
         """Initializes a new ``Prefilter`` instance with the specified configuration.
 
@@ -181,38 +184,29 @@ class Prefilter:
                 f"subnet_id: '{self.subnet_id}'."
             )
 
+    def _record_logline_status(self, logline, status):
+        self.logline_timestamps.insert(
+            dict(
+                logline_id=uuid.UUID(logline.get("logline_id")),
+                stage=module_name,
+                status=status,
+                timestamp=datetime.datetime.now(),
+                is_active=False,
+            )
+        )
+
+    def _relevance_candidates(self):
+        return self.unfiltered_data
+
     def check_data_relevance_using_rules(self) -> None:
-        """Applies relevance filtering to the unfiltered data.
-
-        This method:
-        1. Iterates through each log line in unfiltered_data
-        2. Applies the configured relevance function to determine if the log line is relevant
-        3. Adds relevant log lines to filtered_data
-        4. Records non-relevant log lines as filtered out in the database
-
-        Note:
-            The specific relevance function used is determined by the relevance_function_name
-            parameter provided during initialization.
-
-        """
-
-        for logline in self.unfiltered_data:
+        """Apply the configured relevance rule and record discarded loglines."""
+        for logline in self._relevance_candidates():
             if self.logline_handler.check_relevance(
                 logline_dict=logline, function_name=self.relevance_function_name
             ):
                 self.filtered_data.append(logline)
-            else:  # not relevant, filtered out
-                logline_id = uuid.UUID(logline.get("logline_id"))
-
-                self.logline_timestamps.insert(
-                    dict(
-                        logline_id=logline_id,
-                        stage=module_name,
-                        status="filtered_out",
-                        timestamp=datetime.datetime.now(),
-                        is_active=False,
-                    )
-                )
+            else:
+                self._record_logline_status(logline, "filtered_out")
 
         self.fill_levels.insert(
             dict(
@@ -307,6 +301,9 @@ class Prefilter:
         self.unfiltered_data = []
         self.filtered_data = []
 
+    def _consume_batch(self):
+        return self.kafka_consume_handler.consume_batch()
+
     def bootstrap_prefiltering_process(self):
         """Runs the main prefiltering process loop.
 
@@ -317,7 +314,7 @@ class Prefilter:
 
         """
         while True:
-            source_messages = self.kafka_consume_handler.consume_batch()
+            source_messages = self._consume_batch()
             if not source_messages:
                 continue
 
@@ -358,6 +355,38 @@ class Prefilter:
         self.clear_data()
 
 
+class DNSAllowlistPrefilter(Prefilter):
+    """Apply the configured DNS allowlist before the relevance rule."""
+
+    def __init__(
+        self,
+        validation_config,
+        consume_topic,
+        produce_topics,
+        relevance_function_name,
+        dns_allowlist_config,
+    ):
+        from src.prefilter.dns_allowlist import DNSAllowlist
+
+        self.dns_allowlist = DNSAllowlist(dns_allowlist_config)
+        super().__init__(
+            validation_config, consume_topic, produce_topics, relevance_function_name
+        )
+
+    def _consume_batch(self):
+        self.dns_allowlist.refresh()
+        return super()._consume_batch()
+
+    def _relevance_candidates(self):
+        for logline, benign in zip(
+            self.unfiltered_data, self.dns_allowlist.match(self.unfiltered_data)
+        ):
+            if benign:
+                self._record_logline_status(logline, "benign")
+            else:
+                yield logline
+
+
 def build_prefilter_worker(
     validation_config,
     consume_topic,
@@ -365,13 +394,20 @@ def build_prefilter_worker(
     relevance_function_name,
     prefilter_name,
     worker_id=None,
+    dns_allowlist_config=None,
 ):
-    worker = Prefilter(
+    worker_config = dict(
         validation_config=validation_config,
         consume_topic=consume_topic,
         produce_topics=produce_topics,
         relevance_function_name=relevance_function_name,
     )
+    if dns_allowlist_config and dns_allowlist_config.get("enabled", False):
+        worker = DNSAllowlistPrefilter(
+            **worker_config, dns_allowlist_config=dns_allowlist_config
+        )
+    else:
+        worker = Prefilter(**worker_config)
     worker.name = prefilter_name
     worker.worker_id = worker_id
     return worker
@@ -385,6 +421,7 @@ def run_prefilter_worker_process(
     produce_topics,
     relevance_function_name,
     prefilter_name,
+    dns_allowlist_config=None,
 ):
     def worker_factory(worker_id):
         return build_prefilter_worker(
@@ -394,6 +431,7 @@ def run_prefilter_worker_process(
             relevance_function_name=relevance_function_name,
             prefilter_name=prefilter_name,
             worker_id=worker_id,
+            dns_allowlist_config=dns_allowlist_config,
         )
 
     run_thread_worker_pool(
@@ -422,12 +460,27 @@ async def main() -> None:
     tasks = []
     for prefilter in PREFILTERS:
         relevance_function_name = prefilter["relevance_method"]
-        validation_config = [
-            item
+        collectors = [
+            collector
             for collector in COLLECTORS
             if collector["name"] == prefilter["collector_name"]
+        ]
+        validation_config = [
+            item
+            for collector in collectors
             for item in collector["required_log_information"]
         ]
+        dns_allowlist_config = prefilter.get("dns_allowlist")
+        if (
+            dns_allowlist_config
+            and dns_allowlist_config.get("enabled", False)
+            and not any(
+                collector.get("protocol_base") == "dns" for collector in collectors
+            )
+        ):
+            raise ValueError(
+                f"{prefilter['name']}: dns_allowlist requires a DNS collector"
+            )
         consume_topic = f"{CONSUME_TOPIC_PREFIX}-{prefilter['name']}"
         produce_topics = [
             f"{PRODUCE_TOPIC_PREFIX}-{inspector['name']}"
@@ -442,6 +495,7 @@ async def main() -> None:
             produce_topics=produce_topics,
             relevance_function_name=relevance_function_name,
             prefilter_name=prefilter["name"],
+            dns_allowlist_config=dns_allowlist_config,
         ):
             return build_prefilter_worker(
                 validation_config=validation_config,
@@ -450,6 +504,7 @@ async def main() -> None:
                 relevance_function_name=relevance_function_name,
                 prefilter_name=prefilter_name,
                 worker_id=worker_id,
+                dns_allowlist_config=dns_allowlist_config,
             )
 
         tasks.append(
@@ -467,6 +522,7 @@ async def main() -> None:
                         produce_topics,
                         relevance_function_name,
                         prefilter["name"],
+                        dns_allowlist_config,
                     ),
                 )
             )

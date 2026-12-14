@@ -521,7 +521,7 @@ The :class:`Prefilter` provides comprehensive monitoring:
 
 - **Batch Processing**: Tracks batch timestamps and processing status
 - **Fill Levels**: Monitors data volumes before and after filtering
-- **Logline Tracking**: Records "filtered_out" status for individual loglines
+- **Logline Tracking**: Records ``filtered_out`` for irrelevant loglines and ``benign`` for DNS allowlist matches
 - **Performance Metrics**: Logs processing statistics for each batch
 
 

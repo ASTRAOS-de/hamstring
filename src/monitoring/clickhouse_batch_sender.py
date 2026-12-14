@@ -6,9 +6,8 @@ from dataclasses import dataclass
 from threading import Timer, Lock
 from typing import Any, Optional, get_origin
 
-import clickhouse_connect
-
 sys.path.append(os.getcwd())
+from src.base.clickhouse_client import create_clickhouse_client
 from src.base.log_config import get_logger
 from src.base.retry import load_retry_settings, retry_forever
 from src.base.utils import setup_config
@@ -17,39 +16,14 @@ logger = get_logger()
 
 CONFIG = setup_config()
 RETRY_SETTINGS = load_retry_settings(CONFIG)
-CLICKHOUSE_HOSTNAME = CONFIG["environment"]["monitoring"]["clickhouse_server"][
-    "hostname"
-]
-CLICKHOUSE_USERNAME = os.getenv("CLICKHOUSE_USER", "default")
-CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "hamstring")
 BATCH_SIZE = CONFIG["pipeline"]["monitoring"]["clickhouse_connector"]["batch_size"]
 BATCH_TIMEOUT = CONFIG["pipeline"]["monitoring"]["clickhouse_connector"][
     "batch_timeout"
 ]
-CLICKHOUSE_CONNECT_TIMEOUT_SECONDS = float(
-    CONFIG["pipeline"]["monitoring"]["clickhouse_connector"].get(
-        "connect_timeout_seconds", 10
-    )
-)
-CLICKHOUSE_OPERATION_TIMEOUT_SECONDS = float(
-    CONFIG["pipeline"]["monitoring"]["clickhouse_connector"].get(
-        "operation_timeout_seconds", 30
-    )
-)
 
 
 class ClickHouseUnavailable(RuntimeError):
     """Raised when a monitoring batch cannot currently reach ClickHouse."""
-
-
-def create_clickhouse_client():
-    return clickhouse_connect.get_client(
-        host=CLICKHOUSE_HOSTNAME,
-        username=CLICKHOUSE_USERNAME,
-        password=CLICKHOUSE_PASSWORD,
-        connect_timeout=CLICKHOUSE_CONNECT_TIMEOUT_SECONDS,
-        send_receive_timeout=CLICKHOUSE_OPERATION_TIMEOUT_SECONDS,
-    )
 
 
 @dataclass

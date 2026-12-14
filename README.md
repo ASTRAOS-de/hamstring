@@ -137,6 +137,8 @@ values in detail.
 
 If you want to ingest data to the pipeline, you can do so via the zeek container. Either select the interface in the `config.yaml` zeek should be listening on and set `static_analysis: false` or provide PCAPs to Zeek by adding them in the `data/test_pcaps` directory, which is mounted per default for Zeek to ingest static data.
 
+The [DNS allowlist configuration guide](docs/configuration.rst) explains how to use a local list, capture a baseline from live DNS traffic or a PCAP, and reuse the saved baseline for later analysis.
+
 ### Monitoring
 To monitor the system and observe its real-time behavior, multiple Grafana dashboards have been set up.
 

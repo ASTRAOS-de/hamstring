@@ -294,6 +294,8 @@ services:
     environment:
       <<: *hamstring-kafka-wait-env
       GROUP_ID: "${PREFILTER_GROUP_ID:-log_filtering}"
+      CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}"
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:-hamstring}"
       HAMSTRING_CONFIG_CHECKSUM: "${HAMSTRING_CONFIG_CHECKSUM:-d9bc812b76c2b58c633b412a6c07f981f3c4d787}"
     logging: *default-logging
     deploy:

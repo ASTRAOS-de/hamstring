@@ -477,6 +477,146 @@ The following list shows the available configuration options.
        ``amazon.co.uk`` does not.
    * - collector_name
      - The name of the collector configuration the prefilter consumes data from. The same collector name can be referenced in multiple prefilter configurations.
+   * - dns_allowlist
+     - Optional allowlist settings for this DNS prefilter. Omit the block or set ``enabled: false`` to disable it.
+
+DNS allowlisting
+~~~~~~~~~~~~~~~~
+
+Set ``dns_allowlist.enabled: true`` on each DNS prefilter that should use the allowlist.
+That prefilter marks matching requests with a terminal ``benign`` status in the existing
+logline monitoring data and skips them before its relevance rule. The feature works with both
+live network input and static PCAP replay.
+
+.. code-block:: yaml
+
+   pipeline:
+     log_filtering:
+       - name: domainator_filter
+         relevance_method: check_domainator_relevance
+         collector_name: domainator_collector
+         dns_allowlist:
+           enabled: true
+           files:
+             - /app/dns-allowlists/approved.txt
+           urls:
+             - https://lists.example.org/dns-allowlist.txt
+           refresh_minutes: 60
+           capture:
+             name: known-benign-baseline
+             start_at: "2026-01-15T12:00:00Z"
+             minutes: 10
+             refresh_seconds: 30
+
+Use any combination of the three sources. For a manually maintained local list, set
+``enabled: true``, add the file under ``files``, and omit ``capture``. The prefilter loads
+local files at startup. Omit ``urls`` for offline operation. Online lists are fetched before
+polling for DNS batches and refreshed every ``refresh_minutes``. If a refresh fails, the
+worker keeps the last successfully loaded list for that URL.
+
+Files and online feeds use UTF-8 text with one domain per line. The prefilter ignores blank
+lines and ``#`` comments, logs malformed entries, and loads the valid entries from the same
+source. An online feed containing only malformed entries leaves its last loaded rules in use.
+An ``example.org`` rule matches the domain itself and its subdomains at any depth, such as
+``a.b.example.org``. Use ``*.example.org`` to match only its subdomains. Case and a final DNS
+root dot are ignored. The allowlist accepts underscore labels such as ``_sip._tcp.example.org``
+when those names reach the prefilter. The bundled DNS collectors accept A and AAAA queries with
+hostname-style names. Captured entries always match exact query names.
+
+**Capture from live DNS traffic**
+
+1. In ``pipeline.zeek.sensors.<sensor>``, set ``static_analysis: false``, choose the network
+   interface under ``interfaces``, and include ``dns`` under ``protocols``.
+2. Set ``dns_allowlist.enabled: true`` on each participating prefilter. Choose a new
+   ``capture.name``, set ``capture.start_at`` to when the known-benign live traffic begins,
+   and set ``capture.minutes`` to its duration. Use the same values across replicas and
+   start the prefilters before the baseline traffic is ingested.
+3. Keep the same capture name afterward. Set ``capture.minutes: 0`` to run in reuse-only
+   mode. The shared list is loaded into memory and refreshed periodically.
+
+**Capture from a PCAP and reuse the baseline**
+
+1. In ``pipeline.zeek.sensors.<sensor>``, set ``static_analysis: true`` and include ``dns``
+   under ``protocols``. Put the known-benign PCAP in ``data/test_pcaps`` for the bundled
+   Docker Compose setup.
+2. Enable ``dns_allowlist`` on the prefilter and choose a new ``capture.name``. Set
+   ``capture.start_at`` to the baseline PCAP's recorded DNS start time and choose a positive
+   ``capture.minutes``. Start the prefilters with those settings, then replay the baseline
+   PCAP. Replay speed has no effect on the window length.
+3. To analyze a separate PCAP, keep the same ``capture.name`` and set ``capture.minutes: 0``.
+   Restart the prefilter with those settings, then replay the new PCAP. Matching names are
+   marked ``benign`` and skipped downstream.
+
+**Combine saved baselines**
+
+Capture separately timed PCAPs or live sessions under different ``capture.name`` values.
+To use the combined set of learned names, list the captures under ``capture.names`` on each
+DNS prefilter that should use them.
+
+.. code-block:: yaml
+
+   dns_allowlist:
+     enabled: true
+     capture:
+       names: [pcap-a, pcap-b, office-live]
+
+Use the same list on multiple prefilters to share their allowlist, or give each prefilter its
+own selection. To use every baseline in ClickHouse, set ``capture.all_baselines: true`` and
+omit ``capture.names``. This includes baselines created later when the prefilter next refreshes.
+
+Omit ``minutes`` for reuse-only mode. To use saved baselines while learning another, add
+``name``, ``start_at``, and a positive ``minutes`` to the same block. New observations are
+saved to ``name``, which is also included in matching.
+
+**Shared captures and scaling**
+
+With ``capture.name``, ``capture.names``, or ``capture.all_baselines: true``, the prefilter uses
+the ClickHouse service at ``environment.monitoring.clickhouse_server`` and the stack's
+``CLICKHOUSE_USER`` and ``CLICKHOUSE_PASSWORD``. Configure replicas with the same ClickHouse
+service and baseline selection.
+New replicas load the selected baselines automatically and refresh them every
+``capture.refresh_seconds`` (30 by default). DNS matching uses the in-memory set.
+
+ClickHouse creates ``dns_allowlist_capture_domains`` from
+``docker/create_tables/dns_allowlist_capture_domains.sql`` when it initializes a fresh data
+volume. Apply the same script once before enabling capture on an existing volume. The
+``CREATE TABLE IF NOT EXISTS`` statement preserves any baseline data already in the table.
+For Docker Compose, run this from the repository root.
+
+.. code-block:: bash
+
+   docker compose -f docker/docker-compose.yml exec -T clickhouse-server \
+     sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"' \
+     < docker/create_tables/dns_allowlist_capture_domains.sql
+
+For Swarm, apply the SQL to the stack's ClickHouse service with ``clickhouse-client``. From
+the node hosting the ClickHouse task, you can also run the client in that task's container.
+
+.. code-block:: bash
+
+   docker exec -i <clickhouse-task-container> \
+     sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"' \
+     < docker/create_tables/dns_allowlist_capture_domains.sql
+
+Active capture stores new names in batches. The shared window includes records timestamped
+at or after ``capture.start_at`` and before ``start_at + minutes``. Use an ISO 8601 timestamp
+with an explicit offset for the start. Use a new capture name for each baseline window. Set
+``capture.minutes: 0`` or omit it to reuse an existing name with learning disabled. A failed
+refresh keeps a worker's last loaded list. If an active capture insert fails, the input batch
+remains uncommitted for replay after recovery.
+
+File and URL lists can also be used without capture. To reuse an existing SQLite baseline,
+configure ``capture.name: imported-baseline`` with ``capture.minutes: 0``. After the ClickHouse
+table is ready, run this one-time import from a host with access to the old file. Point
+``clickhouse-client`` at the same ClickHouse service as the prefilter.
+
+.. code-block:: bash
+
+   sqlite3 -readonly -separator $'\t' /path/to/capture.sqlite3 \
+     "SELECT 'imported-baseline', CAST(ROUND(start * 1000000) AS INTEGER),
+             CAST(ROUND(end * 1000000) AS INTEGER), domain
+      FROM capture_window CROSS JOIN captured_domains" \
+   | clickhouse-client --query 'INSERT INTO dns_allowlist_capture_domains (capture_name, window_start_us, window_end_us, domain) FORMAT TSV'
 
 ``pipeline.data_inspection``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -717,8 +857,7 @@ The following parameters control the infrastructure of the software.
      - Hostname of the ClickHouse server. Used by Grafana.
    * - monitoring.clickhouse_server.http_port
      - ``8123``
-     - Optional HTTP port used by the container entrypoint when waiting for ClickHouse. If omitted,
-       HAMSTRING uses ``8123``.
+     - HTTP port used by ClickHouse clients and the container readiness check.
 
 Deployment Environment Variables
 ................................
@@ -999,10 +1138,10 @@ Infrastructure variables
      - Optional Kafka log category configuration for brokers 2 and 3.
    * - ``CLICKHOUSE_USER``
      - ``default``
-     - ClickHouse user used by ClickHouse, Grafana, and the monitoring agent.
+     - ClickHouse user used by the server, Grafana, the monitoring agent, and the prefilter for DNS capture.
    * - ``CLICKHOUSE_PASSWORD``
      - ``hamstring``
-     - ClickHouse password used by ClickHouse, Grafana, and the monitoring agent.
+     - ClickHouse password used by the server, Grafana, the monitoring agent, and the prefilter for DNS capture.
    * - ``CLICKHOUSE_HTTP_PORT``
      - ``8123``
      - Published ClickHouse HTTP port in Swarm.

@@ -23,7 +23,7 @@ from src.monitoring.monitoring_agent import MonitoringAgent, prepare_all_tables
 class TestPrepareAllTables(unittest.TestCase):
     @patch("os.listdir", return_value=["table2.sql", "not_sql.txt", "table1.sql"])
     @patch("builtins.open", new_callable=mock_open, read_data="CREATE TABLE test;")
-    @patch("clickhouse_connect.get_client")
+    @patch("src.base.clickhouse_client.get_client")
     def test_prepare_all_tables(self, mock_get_client, mock_open_file, mock_listdir):
         # Arrange
         mock_client = Mock()
@@ -51,7 +51,7 @@ class TestPrepareAllTables(unittest.TestCase):
         new_callable=mock_open,
         read_data="CREATE TABLE first;\n\nCREATE VIEW second AS SELECT 1;\n",
     )
-    @patch("clickhouse_connect.get_client")
+    @patch("src.base.clickhouse_client.get_client")
     def test_prepare_all_tables_executes_each_statement(
         self, mock_get_client, mock_open_file, mock_listdir
     ):
@@ -73,7 +73,7 @@ class TestPrepareAllTables(unittest.TestCase):
 
     @patch("os.listdir", return_value=["table1.sql"])
     @patch("builtins.open", new_callable=mock_open, read_data="CREATE TABLE test;")
-    @patch("clickhouse_connect.get_client")
+    @patch("src.base.clickhouse_client.get_client")
     def test_prepare_all_tables_with_exception(
         self, mock_get_client, mock_open_file, mock_listdir
     ):
