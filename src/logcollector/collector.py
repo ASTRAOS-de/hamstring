@@ -150,6 +150,7 @@ class LogCollector:
                 timeout_ms=int(self.batch_configuration["batch_timeout"] * 1000),
             )
             if not source_messages:
+                self.batch_handler.expire_buffer()
                 continue
 
             with self.batch_handler.kafka_produce_handler.transaction_batch(

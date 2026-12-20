@@ -115,6 +115,7 @@ class TestFetch(unittest.TestCase):
         mock_consume_handler = MagicMock()
         source_message = ConsumedKafkaMessage("key1", "value1", "topic1", 0, 1)
         mock_consume_handler.consume_batch.side_effect = [
+            [],
             [source_message],
             _StopFetching(),
         ]
@@ -140,6 +141,7 @@ class TestFetch(unittest.TestCase):
             self.sut.fetch()
 
         mock_send.assert_called_once()
+        self.sut.batch_handler.expire_buffer.assert_called_once_with()
         self.sut.batch_handler.flush.assert_called_once_with()
         self.sut.batch_handler.kafka_produce_handler.transaction_batch.assert_called_once_with(
             mock_consume_handler, [source_message]

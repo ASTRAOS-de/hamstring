@@ -42,6 +42,10 @@ class ServerLogToLogline:
     logline_id: uuid.UUID = field(
         metadata={"marshmallow_field": marshmallow.fields.UUID()}
     )
+    timestamp: datetime.datetime = field(
+        default_factory=datetime.datetime.now,
+        metadata={"format": "%Y-%m-%d %H:%M:%S.%f"},
+    )
 
 
 @dataclass

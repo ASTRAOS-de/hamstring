@@ -2,8 +2,9 @@ import datetime
 import json
 import os
 import sys
+import time
 import uuid
-from threading import Timer
+from threading import Lock, Timer
 
 import marshmallow_dataclass
 
@@ -22,6 +23,7 @@ module_name = "log_collection.batch_handler"
 logger = get_logger(module_name)
 
 config = setup_config()
+DEFAULT_BUFFER_LOOKBACK_SECONDS = 60
 
 
 class BufferedBatch:
@@ -37,10 +39,16 @@ class BufferedBatch:
         self,
         collector_name,
         monitoring_kafka_producer=None,
+        buffer_lookback_seconds=DEFAULT_BUFFER_LOOKBACK_SECONDS,
     ):
         self.name = f"buffered-batch-for-{collector_name}"
         self.batch = {}  # Batch for the latest messages coming in
         self.buffer = {}  # Former batch with previous messages
+        self._buffer_expiry: dict[str, float] = {}
+        self._buffer_lock = Lock()
+        self._buffer_lookback = datetime.timedelta(seconds=buffer_lookback_seconds)
+        if self._buffer_lookback < datetime.timedelta(0):
+            raise ValueError("buffer_lookback_seconds must be non-negative")
         self.batch_id = {}  # Batch ID per key
         self.monitoring_kafka_producer = (
             monitoring_kafka_producer or ClickHouseKafkaSender.create_shared_producer()
@@ -166,7 +174,8 @@ class BufferedBatch:
         Returns:
             Total number of messages in all buffers.
         """
-        return sum(len(key_entry) for key_entry in self.buffer.values())
+        with self._buffer_lock:
+            return sum(len(key_entry) for key_entry in self.buffer.values())
 
     def get_message_count_for_batch_key(self, key: str) -> int:
         """Returns the number of messages in the batch for a specific key.
@@ -191,22 +200,12 @@ class BufferedBatch:
         Returns:
             Number of messages in the buffer for the given key, or 0 if key doesn't exist.
         """
-        if key in self.buffer:
-            return len(self.buffer[key])
-
-        return 0
+        return len(self.buffer.get(key, ()))
 
     def complete_batch(self, key: str) -> dict:
         """Completes the batch for a specific key and returns a formatted data packet.
 
-        Handles multiple scenarios based on available data:
-        - Variant 1: Only batch has entries - sends current batch data
-        - Variant 2: Both buffer and batch have entries - combines both in chronological order
-        - Variant 3: Only buffer has entries - cleans up old buffer data
-        - Variant 4: No data exists - raises ValueError
-
-        The method sorts all messages by timestamp, creates a data packet with batch metadata,
-        logs completion timestamps, and moves current batch data to buffer for next iteration.
+        Combines the new messages with recent context and retains the new messages for the next batch.
 
         Args:
             key (str): Key for which to complete the current batch and return data packet.
@@ -216,58 +215,47 @@ class BufferedBatch:
             sorted message data combining buffer and batch messages.
 
         Raises:
-            ValueError: No data is available for sending.
+            ValueError: No new data is available for sending.
         """
         if self.batch.get(key):
-            if not self.buffer.get(key):  # Variant 1: Only batch has entries
-                logger.debug("Variant 1: Only batch has entries. Sending...")
-                self._sort_batch(key)
-                buffer_data = []
-
-                def _get_first_timestamp_of_batch() -> str | None:
-                    entries = self.batch.get(key)
-                    return (
-                        # TODO remove hardcoded ts value
-                        json.loads(entries[0])["ts"]
-                        if entries and entries[0]
-                        else None
+            self._sort_batch(key)
+            current = self.batch[key]
+            begin = datetime.datetime.fromisoformat(json.loads(current[0])["ts"])
+            end = datetime.datetime.fromisoformat(json.loads(current[-1])["ts"])
+            data_to_send = current
+            now = time.monotonic()
+            with self._buffer_lock:
+                previous = []
+                if self._buffer_expiry.get(key, now) > now:
+                    self._sort_buffer(key)
+                    previous = self.buffer[key]
+            if previous:
+                cutoff = begin - self._buffer_lookback
+                context = [
+                    message
+                    for event_time, message in self._extract_tuples_from_json_formatted_strings(
+                        previous
                     )
-
-                begin_timestamp = _get_first_timestamp_of_batch()
-
-            else:  # Variant 2: Buffer and batch have entries
-                logger.debug("Variant 2: Buffer and batch have entries. Sending...")
-                self._sort_batch(key)
-                self._sort_buffer(key)
-                buffer_data = self.buffer[key]
-
-                def _get_first_timestamp_of_buffer() -> str | None:
-                    entries = self.buffer.get(key)
-                    return (
-                        json.loads(entries[0])["ts"] if entries and entries[0] else None
+                    if cutoff <= datetime.datetime.fromisoformat(event_time) <= end
+                ]
+                if context:
+                    data_to_send = self._sort_by_timestamp(
+                        self._extract_tuples_from_json_formatted_strings(
+                            context + current
+                        )
                     )
-
-                begin_timestamp = _get_first_timestamp_of_buffer()
-
+                    begin = datetime.datetime.fromisoformat(
+                        json.loads(data_to_send[0])["ts"]
+                    )
             batch_id = self.batch_id.get(key)
-
-            def _get_last_timestamp_of_batch() -> str | None:
-                entries = self.batch.get(key)
-
-                return (
-                    json.loads(entries[-1])["ts"] if entries and entries[-1] else None
-                )
-
             row_id = generate_collisions_resistant_uuid()
 
             data = {
                 "batch_tree_row_id": row_id,
                 "batch_id": batch_id,
-                "begin_timestamp": datetime.datetime.fromisoformat(begin_timestamp),
-                "end_timestamp": datetime.datetime.fromisoformat(
-                    _get_last_timestamp_of_batch()
-                ),
-                "data": buffer_data + self.batch[key],
+                "begin_timestamp": begin,
+                "end_timestamp": end,
+                "data": data_to_send,
             }
 
             timestamp = datetime.datetime.now()
@@ -294,8 +282,12 @@ class BufferedBatch:
                 )
             )
 
-            # Move data from batch to buffer
-            self.buffer[key] = self.batch[key]
+            if self._buffer_lookback:
+                with self._buffer_lock:
+                    self.buffer[key] = current
+                    self._buffer_expiry[key] = (
+                        now + self._buffer_lookback.total_seconds()
+                    )
             del self.batch[key]
 
             # Batch ID is not needed anymore
@@ -321,14 +313,19 @@ class BufferedBatch:
 
             return data
 
-        if self.buffer.get(key):  # Variant 3: Only buffer has entries
-            logger.debug("Variant 3: Only buffer has entries.")
-            logger.debug(
-                "Deleting buffer data (has no influence on analysis since it was too long ago)..."
-            )
+        raise ValueError("No new data available for sending.")
 
-            del self.buffer[key]
-
+    def expire_buffer(self) -> None:
+        """Free idle subnet buffers independently of Kafka batch boundaries."""
+        now = time.monotonic()
+        with self._buffer_lock:
+            expired = [
+                key for key, expiry in self._buffer_expiry.items() if expiry <= now
+            ]
+            for key in expired:
+                del self._buffer_expiry[key]
+                del self.buffer[key]
+        if expired:
             self.fill_levels.insert(
                 dict(
                     timestamp=datetime.datetime.now(),
@@ -337,11 +334,6 @@ class BufferedBatch:
                     entry_count=self.get_message_count_for_buffer(),
                 )
             )
-
-        else:  # Variant 4: No data exists
-            logger.debug("Variant 4: No data exists. Nothing to send.")
-
-        raise ValueError("No data available for sending.")
 
     def get_stored_keys(self) -> set:
         """Retrieves all keys stored in either the batch or the buffer.
@@ -352,15 +344,8 @@ class BufferedBatch:
         Returns:
             Set of all unique keys stored in either batch or buffer dictionaries.
         """
-        keys_set = set()
-
-        for key in self.batch:
-            keys_set.add(key)
-
-        for key in self.buffer:
-            keys_set.add(key)
-
-        return keys_set.copy()
+        with self._buffer_lock:
+            return set(self.batch).union(self.buffer)
 
     @staticmethod
     def _extract_tuples_from_json_formatted_strings(
@@ -402,7 +387,9 @@ class BufferedBatch:
         Returns:
             List of messages sorted chronologically by timestamp.
         """
-        sorted_data = sorted(data, key=lambda x: x[0])
+        sorted_data = sorted(
+            data, key=lambda entry: datetime.datetime.fromisoformat(entry[0])
+        )
         loglines = [message for _, message in sorted_data]
 
         return loglines
@@ -460,7 +447,13 @@ class BufferedBatchSender:
         self.monitoring_kafka_producer = (
             monitoring_kafka_producer or ClickHouseKafkaSender.create_shared_producer()
         )
-        self.batch = BufferedBatch(collector_name, self.monitoring_kafka_producer)
+        self.batch = BufferedBatch(
+            collector_name,
+            self.monitoring_kafka_producer,
+            buffer_lookback_seconds=self.batch_configuration.get(
+                "buffer_lookback_seconds", DEFAULT_BUFFER_LOOKBACK_SECONDS
+            ),
+        )
 
         self.kafka_produce_handler = ExactlyOnceKafkaProduceHandler()
 
@@ -534,6 +527,9 @@ class BufferedBatchSender:
             self.timer = None
         self._send_all_batches(reset_timer=False)
 
+    def expire_buffer(self) -> None:
+        self.batch.expire_buffer()
+
     def _send_all_batches(self, reset_timer: bool = True) -> None:
         """Dispatches all available batches to the Kafka queue.
 
@@ -545,20 +541,24 @@ class BufferedBatchSender:
             reset_timer (bool): Whether the timer should be reset after sending.
                                 Default: True
         """
-        number_of_keys = 0
+        self.expire_buffer()
         total_number_of_batch_messages = self.batch.get_message_count_for_batch()
-        total_number_of_buffer_messages = self.batch.get_message_count_for_buffer()
-
+        sent_batches = []
         for key in self.batch.get_stored_keys():
-            number_of_keys += 1
-            self._send_batch_for_key(key)
+            sent = self._send_batch_for_key(key)
+            if sent is not None:
+                sent_batches.append(sent)
 
         if reset_timer:
             self._reset_timer()
 
-        if total_number_of_batch_messages == 0:
+        if not sent_batches:
             return
 
+        number_of_keys = len(sent_batches)
+        total_number_of_buffer_messages = (
+            sum(sent_batches) - total_number_of_batch_messages
+        )
         if number_of_keys == 1:
             logger.info(
                 "Successfully sent all batches.\n"
@@ -576,7 +576,7 @@ class BufferedBatchSender:
                 f"buffer message(s))"
             )
 
-    def _send_batch_for_key(self, key: str) -> None:
+    def _send_batch_for_key(self, key: str) -> int | None:
         """Sends a single batch for the specified key.
 
         Attempts to complete the batch for the given key and sends the resulting
@@ -589,9 +589,10 @@ class BufferedBatchSender:
             data = self.batch.complete_batch(key)
         except ValueError as e:
             logger.debug(e)
-            return
+            return None
 
         self._send_data_packet(key, data)
+        return len(data["data"])
 
     def _send_data_packet(self, key: str, data: dict) -> None:
         """Sends a batch data packet to the configured Kafka topic.

@@ -106,6 +106,7 @@ class ClickHouseBatchSender:
                 {
                     "message_id": uuid.UUID,
                     "logline_id": uuid.UUID,
+                    "timestamp": datetime.datetime,
                 },
             ),
             "server_log_terminal_events": Table(

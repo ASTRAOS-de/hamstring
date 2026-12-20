@@ -715,19 +715,66 @@ class TestCompleteBatch(unittest.TestCase):
         self.assertEqual({}, sut.batch)
 
     @patch("src.logcollector.batch_handler.ClickHouseKafkaSender")
-    def test_complete_batch_variant_3(self, mock_clickhouse):
-        # Arrange
+    def test_buffer_only_subnet_keeps_context_until_expiry(self, mock_clickhouse):
         key = "test_key"
-
-        sut = BufferedBatch(collector_name="test_collector")
-        sut.buffer = {key: ["message"]}
-
-        # Act and Assert
-        with self.assertRaises(ValueError):
+        message = '{"ts": "2026-01-01T10:00:00"}'
+        sut = BufferedBatch(collector_name="test_collector", buffer_lookback_seconds=60)
+        with patch("src.logcollector.batch_handler.time.monotonic") as clock:
+            clock.return_value = 10
+            sut.add_message(key, uuid.uuid4(), message)
             sut.complete_batch(key)
+            clock.return_value = 40
+            sut.expire_buffer()
+            with self.assertRaises(ValueError):
+                sut.complete_batch(key)
+            self.assertEqual(sut.buffer, {key: [message]})
 
-        self.assertEqual({}, sut.batch)
-        self.assertEqual({}, sut.buffer, "Should have been emptied")
+            # Another subnet's traffic does not extend this context's lifetime.
+            sut.add_message("other_key", uuid.uuid4(), message)
+            sut.complete_batch("other_key")
+            clock.return_value = 70
+            sut.expire_buffer()
+        self.assertEqual(sut.buffer, {"other_key": [message]})
+
+    @patch("src.logcollector.batch_handler.ClickHouseKafkaSender")
+    def test_batch_includes_recent_event_context_and_all_new_records(
+        self, mock_clickhouse
+    ):
+        key = "test_key"
+        old = '{"ts": "2026-01-01T10:00:00"}'
+        recent = '{"ts": "2026-01-01T10:00:25"}'
+        first = '{"ts": "2026-01-01T10:00:40"}'
+        last = '{"ts": "2026-01-01T10:01:05"}'
+        sut = BufferedBatch(collector_name="test_collector", buffer_lookback_seconds=20)
+        for message in (old, recent):
+            sut.add_message(key, uuid.uuid4(), message)
+        sut.complete_batch(key)
+
+        for message in (last, first):
+            sut.add_message(key, uuid.uuid4(), message)
+        batch = sut.complete_batch(key)
+        self.assertEqual(batch["data"], [recent, first, last])
+        self.assertEqual(
+            batch["begin_timestamp"], datetime.datetime(2026, 1, 1, 10, 0, 25)
+        )
+        self.assertEqual(sut.buffer[key], [first, last])
+
+    @patch("src.logcollector.batch_handler.ClickHouseKafkaSender")
+    def test_batch_omits_expired_context_even_without_an_idle_cleanup(
+        self, mock_clickhouse
+    ):
+        key = "test_key"
+        old = '{"ts": "2026-01-01T10:00:00"}'
+        current = '{"ts": "2026-01-01T10:00:01"}'
+        sut = BufferedBatch(collector_name="test_collector", buffer_lookback_seconds=60)
+        with patch(
+            "src.logcollector.batch_handler.time.monotonic", side_effect=[10, 71]
+        ):
+            sut.add_message(key, uuid.uuid4(), old)
+            sut.complete_batch(key)
+            sut.add_message(key, uuid.uuid4(), current)
+            batch = sut.complete_batch(key)
+        self.assertEqual(batch["data"], [current])
 
     @patch("src.logcollector.batch_handler.ClickHouseKafkaSender")
     def test_complete_batch_variant_4(self, mock_clickhouse):

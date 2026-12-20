@@ -101,6 +101,7 @@ pipeline:
     default_batch_handler_config:
       batch_size: 2000
       batch_timeout: 30.0
+      buffer_lookback_seconds: 600  # Reuse only recent context for the same subnet. 0 disables overlap.
       subnet_id:
         ipv4_prefix_length: 24
         ipv6_prefix_length: 64
@@ -172,6 +173,7 @@ pipeline:
       score_threshold: 0.5
       time_type: ms
       time_range: 20
+      max_window_bins: 6001  # 120 seconds at 20 ms, including the first bin.
       acceleration:
         enabled: true
         device: auto
@@ -203,85 +205,85 @@ pipeline:
         device: auto
         backend: sklearn
         fallback_to_cpu: true
-    - name: "domainator"
-      detector_module_name: "domainator_detector"
-      detector_class_name: "DomainatorDetector"
-      model: domainator
-      use_scaler: false
-      domain_expiration_hours: 1
-      expiry_check_interval_hours: 1
-      checksum: a4aac4c585f1e614c3cf0d737e80b960c5de6e87b253f7cdd07125d9ce486476
-      base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
-      threshold: 0.5
-      vote_window_count: 10
-      vote_threshold: 0.5
-      consume_from: inspector
-      inspector_name: "domainator_inspector"
-      next_detectors:
-        - "domainator_attributor_behaviour"
-        - "domainator_attributor_identification_behaviour"
-        - "domainator_attributor_identification"
-      send_to_alerter: true
-      produce_topics: ""
-      acceleration:
-        enabled: true
-        device: auto
-        backend: auto
-        fallback_to_cpu: true
-    - name: "domainator_attributor_behaviour"
-      detector_module_name: "domainator_attributor"
-      detector_class_name: "DomainatorAttributor"
-      model: domainator_attributor_behaviour
-      use_scaler: false
-      checksum: d8f302edc166ecc80985838a30b5dff16ccc83480ea3c2480652f49c8f6b5e9b
-      base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
-      threshold: 0.5
-      consume_from: detector
-      detector_name: "domainator"
-      next_detectors: ""
-      send_to_alerter: true
-      produce_topics: ""
-      acceleration:
-        enabled: true
-        device: auto
-        backend: auto
-        fallback_to_cpu: true
-    - name: "domainator_attributor_identification_behaviour"
-      detector_module_name: "domainator_attributor"
-      detector_class_name: "DomainatorAttributor"
-      model: domainator_attributor_identification_behaviour
-      use_scaler: false
-      checksum: 9a0970b4160b22f4c3c5ac99760f0ace5500dd25c5a195ff13254ad3c11d5dcd
-      base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
-      threshold: 0.5
-      consume_from: detector
-      detector_name: "domainator"
-      next_detectors: ""
-      send_to_alerter: true
-      produce_topics: ""
-      acceleration:
-        enabled: true
-        device: auto
-        backend: auto
-        fallback_to_cpu: true
-    - name: "domainator_attributor_identification"
-      detector_module_name: "domainator_attributor"
-      detector_class_name: "DomainatorAttributor"
-      model: domainator_attributor_identification
-      use_scaler: false
-      checksum: 360bd26881beabce7e7581963240915de807c48b5e4a3501a657139f2ecb8a8b
-      base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
-      threshold: 0.5
-      consume_from: detector
-      detector_name: "domainator"
-      next_detectors: ""
-      send_to_alerter: true
-      produce_topics: ""
-      acceleration:
-        enabled: true
-        device: auto
-        backend: auto
-        fallback_to_cpu: true
+    # - name: "domainator"
+    #   detector_module_name: "domainator_detector"
+    #   detector_class_name: "DomainatorDetector"
+    #   model: domainator
+    #   use_scaler: false
+    #   domain_expiration_hours: 1
+    #   expiry_check_interval_hours: 1
+    #   checksum: a4aac4c585f1e614c3cf0d737e80b960c5de6e87b253f7cdd07125d9ce486476
+    #   base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
+    #   threshold: 0.5
+    #   vote_window_count: 10
+    #   vote_threshold: 0.5
+    #   consume_from: inspector
+    #   inspector_name: "domainator_inspector"
+    #   next_detectors:
+    #     - "domainator_attributor_behaviour"
+    #     - "domainator_attributor_identification_behaviour"
+    #     - "domainator_attributor_identification"
+    #   send_to_alerter: true
+    #   produce_topics: ""
+    #   acceleration:
+    #     enabled: true
+    #     device: auto
+    #     backend: auto
+    #     fallback_to_cpu: true
+    # - name: "domainator_attributor_behaviour"
+    #   detector_module_name: "domainator_attributor"
+    #   detector_class_name: "DomainatorAttributor"
+    #   model: domainator_attributor_behaviour
+    #   use_scaler: false
+    #   checksum: d8f302edc166ecc80985838a30b5dff16ccc83480ea3c2480652f49c8f6b5e9b
+    #   base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
+    #   threshold: 0.5
+    #   consume_from: detector
+    #   detector_name: "domainator"
+    #   next_detectors: ""
+    #   send_to_alerter: true
+    #   produce_topics: ""
+    #   acceleration:
+    #     enabled: true
+    #     device: auto
+    #     backend: auto
+    #     fallback_to_cpu: true
+    # - name: "domainator_attributor_identification_behaviour"
+    #   detector_module_name: "domainator_attributor"
+    #   detector_class_name: "DomainatorAttributor"
+    #   model: domainator_attributor_identification_behaviour
+    #   use_scaler: false
+    #   checksum: 9a0970b4160b22f4c3c5ac99760f0ace5500dd25c5a195ff13254ad3c11d5dcd
+    #   base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
+    #   threshold: 0.5
+    #   consume_from: detector
+    #   detector_name: "domainator"
+    #   next_detectors: ""
+    #   send_to_alerter: true
+    #   produce_topics: ""
+    #   acceleration:
+    #     enabled: true
+    #     device: auto
+    #     backend: auto
+    #     fallback_to_cpu: true
+    # - name: "domainator_attributor_identification"
+    #   detector_module_name: "domainator_attributor"
+    #   detector_class_name: "DomainatorAttributor"
+    #   model: domainator_attributor_identification
+    #   use_scaler: false
+    #   checksum: 360bd26881beabce7e7581963240915de807c48b5e4a3501a657139f2ecb8a8b
+    #   base_url: https://heibox.uni-heidelberg.de/d/0d5cbcbe16cd46a58021/
+    #   threshold: 0.5
+    #   consume_from: detector
+    #   detector_name: "domainator"
+    #   next_detectors: ""
+    #   send_to_alerter: true
+    #   produce_topics: ""
+    #   acceleration:
+    #     enabled: true
+    #     device: auto
+    #     backend: auto
+    #     fallback_to_cpu: true
 
   alerting:
     log_to_file: true
@@ -313,7 +315,7 @@ pipeline:
   zeek:
     sensors:
       zeek:
-        static_analysis: true
+        static_analysis: false
         protocols:
           - dns
         interfaces:

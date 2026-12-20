@@ -2,7 +2,7 @@ from src.inspector.inspector import InspectorBase
 import importlib
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 import numpy as np
 from streamad.util import StreamGenerator, CustomDS
 
@@ -39,167 +39,76 @@ VALID_ENSEMBLE_MODELS = ["WeightEnsemble", "VoteEnsemble"]
 
 STATIC_ZEROS_UNIVARIATE = np.zeros((100, 1))
 STATIC_ZEROS_MULTIVARIATE = np.zeros((100, 2))
+DEFAULT_MAX_WINDOW_BINS = 6001
 
 
 class StreamADInspector(InspectorBase):
 
     def __init__(self, consume_topic, produce_topics, config):
+        self.max_window_bins = int(
+            config.get("max_window_bins", DEFAULT_MAX_WINDOW_BINS)
+        )
+        if self.max_window_bins < 2:
+            raise ValueError("max_window_bins must be at least 2")
+        if config["time_range"] <= 0:
+            raise ValueError("time_range must be positive")
         super().__init__(consume_topic, produce_topics, config)
         self.ensemble_config = config["ensemble"]
+        self._split_batch_suspicious: bool | None = None
 
     def subnet_is_suspicious(self) -> bool:
+        if self._split_batch_suspicious is not None:
+            return self._split_batch_suspicious
+        return self._window_is_suspicious()
+
+    def _window_is_suspicious(self) -> bool:
+        if self.X is None or len(self.X) == 0:
+            return False
         total_anomalies = np.count_nonzero(
             np.greater_equal(np.array(self.anomalies), self.score_threshold)
         )
         logger.info(f"{self.name}: {total_anomalies} anomalies found")
         return True if total_anomalies / len(self.X) > self.anomaly_threshold else False
 
-    def _mean_packet_size(self, messages: list, begin_timestamp, end_timestamp):
-        """Returns mean of packet size of messages between two timestamps given a time step.
-        By default, 1 ms time step is applied. Time steps are adjustable by "time_type" and "time_range"
-        in config.yaml.
+    def _bin_indices(self, messages, begin_timestamp, end_timestamp):
+        step = np.timedelta64(self.time_range, self.time_type)
+        origin = np.datetime64(self._utc_timestamp(begin_timestamp))
+        span = np.datetime64(self._utc_timestamp(end_timestamp)) - origin
+        steps, remainder = divmod(span, step)
+        bin_count = int(steps) + 1 + bool(remainder)
+        if not 1 <= bin_count <= self.max_window_bins:
+            raise ValueError("Invalid StreamAD analysis window size")
 
-        Args:
-            messages (list): Messages from KafkaConsumeHandler.
-            begin_timestamp (datetime): Begin timestamp of batch.
-            end_timestamp (datetime): End timestamp of batch.
-
-        Returns:
-            numpy.ndarray: 2-D numpy.ndarray including all steps.
-        """
-        logger.debug("Convert timestamps to numpy datetime64")
         timestamps = np.array(
-            [np.datetime64(datetime.fromisoformat(item["ts"])) for item in messages]
+            [
+                self._utc_timestamp(datetime.fromisoformat(message["ts"]))
+                for message in messages
+            ],
+            dtype="datetime64[us]",
         )
+        indices = (timestamps - origin) // step
+        valid = (indices >= 0) & (indices < bin_count)
+        return bin_count, indices[valid], valid
 
-        # Extract and convert the size values from "111b" to integers
-        sizes = np.array([int(str(item["size"]).replace("b", "")) for item in messages])
-
-        logger.debug("Sort timestamps and count occurrences")
-        sorted_indices = np.argsort(timestamps)
-        timestamps = timestamps[sorted_indices]
-        sizes = sizes[sorted_indices]
-
-        logger.debug("Set min_date and max_date")
-        min_date = np.datetime64(begin_timestamp)
-        max_date = np.datetime64(end_timestamp)
-
-        logger.debug(
-            "Generate the time range from min_date to max_date with 1ms interval"
+    def _mean_packet_size(self, messages, begin_timestamp, end_timestamp):
+        """Compute mean packet size per time bin, including zero for empty bins."""
+        bin_count, indices, valid = self._bin_indices(
+            messages, begin_timestamp, end_timestamp
         )
-        time_range = np.arange(
-            min_date,
-            max_date + np.timedelta64(self.time_range, self.time_type),
-            np.timedelta64(self.time_range, self.time_type),
+        sizes = np.array(
+            [int(str(message["size"]).removesuffix("b")) for message in messages]
         )
+        counts = np.bincount(indices, minlength=bin_count)
+        size_sums = np.bincount(indices, weights=sizes[valid], minlength=bin_count)
+        means = np.divide(size_sums, counts, out=np.zeros(bin_count), where=counts != 0)
+        return means.reshape(-1, 1)
 
-        logger.debug(
-            "Initialize an array to hold counts for each timestamp in the range"
+    def _count_errors(self, messages, begin_timestamp, end_timestamp):
+        """Count every logline in its time bin, including zero for empty bins."""
+        bin_count, indices, _ = self._bin_indices(
+            messages, begin_timestamp, end_timestamp
         )
-        counts = np.zeros(time_range.shape, dtype=np.float64)
-        size_sums = np.zeros(time_range.shape, dtype=np.float64)
-        mean_sizes = np.zeros(time_range.shape, dtype=np.float64)
-
-        # Handle empty messages.
-        if len(messages) > 0:
-            logger.debug(
-                "Count occurrences of timestamps and fill the corresponding index in the counts array"
-            )
-            _, unique_indices, unique_counts = np.unique(
-                timestamps, return_index=True, return_counts=True
-            )
-
-            # Sum the sizes at each unique timestamp
-            for idx, count in zip(unique_indices, unique_counts):
-                time_index = (
-                    ((timestamps[idx] - min_date) // self.time_range)
-                    .astype(f"timedelta64[{self.time_type}]")
-                    .astype(int)
-                )
-                size_sums[time_index] = np.sum(sizes[idx : idx + count])
-                counts[time_index] = count
-
-            # Calculate the mean packet size for each millisecond (ignore division by zero warnings)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                mean_sizes = np.divide(
-                    size_sums, counts, out=np.zeros_like(size_sums), where=counts != 0
-                )
-        else:
-            logger.warning("Empty messages to inspect.")
-
-        logger.debug("Reshape into the required shape (n, 1)")
-        return mean_sizes.reshape(-1, 1)
-
-    def _count_errors(self, messages: list, begin_timestamp, end_timestamp):
-        """Counts occurances of messages between two timestamps given a time step.
-        By default, 1 ms time step is applied. Time steps are adjustable by "time_type" and "time_range"
-        in config.yaml.
-
-        Args:
-            messages (list): Messages from KafkaConsumeHandler.
-            begin_timestamp (datetime): Begin timestamp of batch.
-            end_timestamp (datetime): End timestamp of batch.
-
-        Returns:
-            numpy.ndarray: 2-D numpy.ndarray including all steps.
-        """
-        logger.debug("Convert timestamps to numpy datetime64")
-        timestamps = np.array(
-            [np.datetime64(datetime.fromisoformat(item["ts"])) for item in messages]
-        )
-
-        logger.debug("Sort timestamps and count occurrences")
-        sorted_indices = np.argsort(timestamps)
-        timestamps = timestamps[sorted_indices]
-
-        logger.debug("Set min_date and max_date")
-        min_date = np.datetime64(begin_timestamp)
-        max_date = np.datetime64(end_timestamp)
-
-        logger.debug(
-            "Generate the time range from min_date to max_date with 1ms interval"
-        )
-        # Adding np.timedelta adds end time to time_range
-        time_range = np.arange(
-            min_date,
-            max_date + np.timedelta64(self.time_range, self.time_type),
-            np.timedelta64(self.time_range, self.time_type),
-        )
-
-        logger.debug(
-            "Initialize an array to hold counts for each timestamp in the range"
-        )
-        counts = np.zeros(time_range.shape, dtype=np.float64)
-
-        # Handle empty messages.
-        if len(messages) > 0:
-            logger.debug(
-                "Count occurrences of timestamps and fill the corresponding index in the counts array"
-            )
-            unique_times, _, unique_counts = np.unique(
-                timestamps, return_index=True, return_counts=True
-            )
-            # Compute indices
-            deltas = unique_times - min_date
-            time_indices = (
-                deltas / np.timedelta64(self.time_range, self.time_type)
-            ).astype(int)
-
-            # Filter out-of-range indices
-            valid_mask = (time_indices >= 0) & (time_indices < counts.size)
-            if not np.all(valid_mask):
-                invalid_count = np.count_nonzero(~valid_mask)
-                logger.warning(
-                    f"{invalid_count} timestamps outside expected time range — ignored."
-                )
-                time_indices = time_indices[valid_mask]
-                unique_counts = unique_counts[valid_mask]
-            counts[time_indices] = unique_counts
-        else:
-            logger.warning("Empty messages to inspect.")
-
-        logger.debug("Reshape into the required shape (n, 1)")
-        return counts.reshape(-1, 1)
+        return np.bincount(indices, minlength=bin_count).astype(float).reshape(-1, 1)
 
     def _get_models(self, models):
         if hasattr(self, "models") and self.models != None and self.models != []:
@@ -237,20 +146,70 @@ class StreamADInspector(InspectorBase):
             )
         return model_list
 
+    @staticmethod
+    def _utc_timestamp(timestamp: datetime) -> datetime:
+        if timestamp.tzinfo is None:
+            return timestamp
+        return timestamp.astimezone(timezone.utc).replace(tzinfo=None)
+
     def inspect_anomalies(self):
+        self._split_batch_suspicious = None
+        self.anomalies = []
+        step = np.timedelta64(self.time_range, self.time_type)
+        max_span = step * (self.max_window_bins - 1)
+
+        events = sorted(
+            (
+                (self._utc_timestamp(datetime.fromisoformat(message["ts"])), message)
+                for message in self.messages
+            ),
+            key=lambda event: event[0],
+        )
+        begin = self._utc_timestamp(self.begin_timestamp)
+        end = self._utc_timestamp(self.end_timestamp)
+        if events:
+            begin = min(begin, events[0][0])
+            end = max(end, events[-1][0])
+
+        if np.datetime64(end) - np.datetime64(begin) <= max_span:
+            self._inspect_window(self.messages, begin, end)
+            return
+
+        # Analyze only windows containing records. Keep the original batch for send_data().
+        self._split_batch_suspicious = False
+        window_start = 0
+        while window_start < len(events):
+            first = events[window_start][0]
+            window_end = window_start + 1
+            while (
+                window_end < len(events)
+                and np.datetime64(events[window_end][0]) - np.datetime64(first)
+                <= max_span
+            ):
+                window_end += 1
+            self.anomalies = []
+            self._inspect_window(
+                [message for _, message in events[window_start:window_end]],
+                first,
+                events[window_end - 1][0],
+            )
+            self._split_batch_suspicious |= self._window_is_suspicious()
+            window_start = window_end
+
+    def _inspect_window(self, messages, begin, end):
         match self.mode:
             case "univariate":
-                self._inspect_univariate()
+                self._inspect_univariate(messages, begin, end)
             case "multivariate":
-                self._inspect_multivariate()
+                self._inspect_multivariate(messages, begin, end)
             case "ensemble":
                 self._get_ensemble()
-                self._inspect_ensemble()
+                self._inspect_ensemble(messages, begin, end)
             case _:
                 logger.warning(f"Mode {self.mode} is not supported!")
                 raise NotImplementedError(f"Mode {self.mode} is not supported!")
 
-    def _inspect_multivariate(self):
+    def _inspect_multivariate(self, messages, begin, end):
         """
         Method to inspect multivariate data for anomalies using a StreamAD Model
         Errors are count in the time window and fit model to retrieve scores.
@@ -262,12 +221,8 @@ class StreamADInspector(InspectorBase):
 
         logger.debug("Inspecting data...")
 
-        X_1 = self._mean_packet_size(
-            self.messages, self.begin_timestamp, self.end_timestamp
-        )
-        X_2 = self._count_errors(
-            self.messages, self.begin_timestamp, self.end_timestamp
-        )
+        X_1 = self._mean_packet_size(messages, begin, end)
+        X_2 = self._count_errors(messages, begin, end)
 
         self.X = np.concatenate((X_1, X_2), axis=1)
 
@@ -285,14 +240,12 @@ class StreamADInspector(InspectorBase):
             else:
                 self.anomalies.append(0)
 
-    def _inspect_ensemble(self):
+    def _inspect_ensemble(self, messages, begin, end):
         """
         Method to inspect data for anomalies using ensembles of two StreamAD models
         Errors are count in the time window and fit model to retrieve scores.
         """
-        self.X = self._count_errors(
-            self.messages, self.begin_timestamp, self.end_timestamp
-        )
+        self.X = self._count_errors(messages, begin, end)
 
         # TODO Append zeros to avoid issues when model is reused.
         # self.X = np.vstack((STATIC_ZEROS_UNIVARIATE, X))
@@ -313,7 +266,7 @@ class StreamADInspector(InspectorBase):
             else:
                 self.anomalies.append(0)
 
-    def _inspect_univariate(self):
+    def _inspect_univariate(self, messages, begin, end):
         """Runs anomaly detection on given StreamAD Model on univariate data.
         Errors are count in the time window and fit model to retrieve scores.
 
@@ -323,9 +276,7 @@ class StreamADInspector(InspectorBase):
 
         logger.debug("Inspecting data...")
 
-        self.X = self._count_errors(
-            self.messages, self.begin_timestamp, self.end_timestamp
-        )
+        self.X = self._count_errors(messages, begin, end)
 
         # TODO Append zeros to avoid issues when model is reused.
         # self.X = np.vstack((STATIC_ZEROS_UNIVARIATE, X))

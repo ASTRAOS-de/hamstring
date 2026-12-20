@@ -289,6 +289,53 @@ class TestStreamAdInspectorMeanPacketSize(unittest.TestCase):
             self.sut._mean_packet_size([], begin_timestamp, end_timestamp),
         )
 
+    def test_distinct_timestamps_in_one_bin_are_all_counted(self):
+        start = datetime(2026, 1, 1, 10, 0)
+        messages = [
+            {"ts": start.isoformat(), "size": "100b"},
+            {"ts": (start + timedelta(milliseconds=10)).isoformat(), "size": "200b"},
+        ]
+        end = start + timedelta(milliseconds=20)
+        np.testing.assert_array_equal(
+            self.sut._count_errors(messages, start, end), [[2], [0]]
+        )
+        np.testing.assert_array_equal(
+            self.sut._mean_packet_size(messages, start, end), [[150], [0]]
+        )
+
+    def test_inspection_keeps_all_records_in_bounded_windows(self):
+        start = datetime(2026, 1, 1, 10, 0)
+        other_window = start + timedelta(minutes=5)
+        events = [
+            start,
+            start + timedelta(milliseconds=40),
+            other_window,
+            other_window + timedelta(milliseconds=20),
+        ]
+        messages = [{"ts": event.isoformat()} for event in events]
+        self.sut.messages = messages
+        self.sut.begin_timestamp = events[0]
+        self.sut.end_timestamp = events[-1]
+        self.sut.max_window_bins = 3
+        self.sut.models = [MagicMock()]
+        self.sut.models[0].fit_score.side_effect = [1, 0, 0, 0, 0]
+        with patch.object(
+            self.sut, "_inspect_window", wraps=self.sut._inspect_window
+        ) as analyze:
+            self.sut.inspect_anomalies()
+        self.assertEqual(
+            analyze.call_args_list,
+            [
+                call(messages[:2], events[0], events[1]),
+                call(messages[2:], events[2], events[3]),
+            ],
+        )
+        self.assertEqual(self.sut.models[0].fit_score.call_count, 5)
+        self.assertIs(self.sut.messages, messages)
+        self.assertEqual(self.sut.begin_timestamp, events[0])
+        self.assertEqual(self.sut.end_timestamp, events[-1])
+        self.assertTrue(self.sut.subnet_is_suspicious())
+
 
 class TestInspectFunction(unittest.TestCase):
     def setUp(self):

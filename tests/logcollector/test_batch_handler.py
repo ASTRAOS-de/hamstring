@@ -383,7 +383,8 @@ class TestSendBatchForKey(unittest.TestCase):
         # Arrange
         mock_batch_instance = MagicMock()
         mock_batch.return_value = mock_batch_instance
-        mock_batch_instance.complete_batch.return_value = "mock_data_packet"
+        data = {"data": ["mock_logline"]}
+        mock_batch_instance.complete_batch.return_value = data
 
         sut = BufferedBatchSender(
             collector_name="test-collector", produce_topics=["test_topic"]
@@ -392,11 +393,12 @@ class TestSendBatchForKey(unittest.TestCase):
         key = "test_key"
 
         # Act
-        sut._send_batch_for_key(key)
+        sent = sut._send_batch_for_key(key)
 
         # Assert
         mock_batch_instance.complete_batch.assert_called_once_with(key)
-        mock_send_data_packet.assert_called_once_with(key, "mock_data_packet")
+        mock_send_data_packet.assert_called_once_with(key, data)
+        self.assertEqual(sent, 1)
 
     @patch("src.logcollector.batch_handler.ClickHouseKafkaSender")
     @patch("src.logcollector.batch_handler.ExactlyOnceKafkaProduceHandler")

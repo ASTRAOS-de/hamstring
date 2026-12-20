@@ -6,7 +6,7 @@ from unittest.mock import patch, Mock, call, mock_open
 
 import marshmallow_dataclass
 
-from src.base.data_classes.clickhouse_connectors import ServerLogs
+from src.base.data_classes.clickhouse_connectors import ServerLogs, ServerLogToLogline
 from src.base.kafka import ConsumedKafkaMessage, KafkaConsumerMembershipLost
 from src.monitoring.clickhouse_batch_sender import ClickHouseUnavailable
 from src.monitoring.monitoring_agent import (
@@ -18,6 +18,14 @@ from src.monitoring.monitoring_agent import (
     start_monitoring_workers,
 )
 from src.monitoring.monitoring_agent import MonitoringAgent, prepare_all_tables
+
+
+def test_logline_link_preserves_collector_timestamp():
+    schema = marshmallow_dataclass.class_schema(ServerLogToLogline)()
+    link = ServerLogToLogline(
+        uuid.uuid4(), uuid.uuid4(), datetime.datetime(2025, 4, 3, 12, 32, 7, 264410)
+    )
+    assert schema.loads(schema.dumps(link)) == link
 
 
 class TestPrepareAllTables(unittest.TestCase):
