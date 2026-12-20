@@ -348,7 +348,9 @@ Class Overview
 
 - **Batch**: Stores the latest incoming messages associated with a particular key.
 
-- **Buffer**: Stores the previous batch of messages associated with a particular key.
+- **Buffer**: Keeps the previous batch per subnet as context. Set ``buffer_lookback_seconds`` under
+  ``pipeline.log_collection.default_batch_handler_config`` or a collector's
+  ``batch_handler_config_override``. The default is 60 seconds. Set it to 0 to disable reuse.
 
 - **Batch ID**: Unique identifier assigned to each batch for tracking and monitoring purposes.
 
@@ -377,12 +379,9 @@ Key Procedures
 3. **Completing a Batch**:
 
   - The ``complete_batch()`` method is called to finalize and retrieve the batch data for a specific key.
-  - **Scenarios**:
-
-    - **Variant 1**: If only the current batch contains messages (buffer is empty), the batch is returned sorted by and with its timestamps. ``begin_timestamp`` reflects the timestamp of the first message in the batch, and ``end_timestamp`` the timestamp of the chronologically last message in the batch.
-    - **Variant 2**: If both the batch and buffer contain messages, the buffered messages are included in the returned data. The ``begin_timestamp`` now reflects the first message's timestamp in the buffer instead of the batch.
-    - **Variant 3**: If only the buffer contains messages (no new messages arrived), the buffer data is discarded.
-    - **Variant 4**: If neither the batch nor the buffer contains messages, a ``ValueError`` is raised.
+  - Every new logline is included. Active buffer entries are reused only if their event timestamps fall within the
+    lookback before the first new logline or overlap the new batch. The output timestamps describe the combined data.
+  - If there are no new messages for the subnet, ``complete_batch()`` raises ``ValueError`` and keeps active context.
 
 4. **Managing Stored Keys**:
 
@@ -401,13 +400,13 @@ Example Workflow
 
 3. **Completing the Batch**:
 
-  - ``complete_batch("key_1")`` is called, and if ``buffer["key_1"]`` exists, it includes both buffered and batch
-    messages, otherwise just the batch.
+  - ``complete_batch("key_1")`` sends the new messages with any recent context from ``buffer["key_1"]``.
   - The current batch is moved to the buffer.
 
 4. **Buffer Management**:
 
-  - If no new messages arrive, ``buffer["key_1"]`` data is discarded upon the next call to ``complete_batch("key_1")``.
+  - Each subnet's buffer expires after the lookback duration measured from when the context was retained. The collector
+    removes expired context after an idle Kafka poll and before flushing batches. It checks expiry again before reuse.
 
 This class design effectively manages the batching and buffering of messages, allowing for precise timestamp tracking
 and efficient data processing across different message streams.
@@ -692,12 +691,17 @@ Configuration Parameters
        score_threshold: 0.5               # Individual score threshold for anomaly detection
        time_type: ms                      # Time unit for window creation
        time_range: 20                     # Time range for each window step
+       analysis_window_seconds: 120      # Maximum event-time span of one analysis window
 
 **Model Arguments**: Custom arguments for specific models can be provided via the ``model_args`` dictionary.
 This allows fine-tuning of model parameters for specific deployment requirements.
 
 **Time Window Settings**: The ``time_type`` and ``time_range`` parameters control the granularity of time series analysis.
 Current configuration uses 20-millisecond windows for high-resolution anomaly detection.
+``analysis_window_seconds`` sets the time span. The inspector calculates the number of bins using the configured
+bin width and applies an internal default limit of 6,001 bins per window. For a batch exceeding either limit,
+it scores smaller windows containing the batch's loglines. If any window is suspicious, the inspector uses the
+existing forwarding path for the original batch.
 
 
 .. _stage-5-detection:

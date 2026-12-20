@@ -336,6 +336,14 @@ class TestStreamAdInspectorMeanPacketSize(unittest.TestCase):
         self.assertEqual(self.sut.end_timestamp, events[-1])
         self.assertTrue(self.sut.subnet_is_suspicious())
 
+        self.sut.max_window_bins = 6001
+        self.sut.analysis_window = timedelta(milliseconds=40)
+        self.sut.models[0].fit_score.reset_mock(side_effect=True)
+        self.sut.models[0].fit_score.return_value = 0
+        self.sut.inspect_anomalies()
+        self.assertEqual(self.sut.models[0].fit_score.call_count, 5)
+        self.assertFalse(self.sut.subnet_is_suspicious())
+
 
 class TestInspectFunction(unittest.TestCase):
     def setUp(self):

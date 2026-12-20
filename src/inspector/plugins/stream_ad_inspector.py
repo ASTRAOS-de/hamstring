@@ -2,7 +2,7 @@ from src.inspector.inspector import InspectorBase
 import importlib
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import numpy as np
 from streamad.util import StreamGenerator, CustomDS
 
@@ -52,6 +52,12 @@ class StreamADInspector(InspectorBase):
             raise ValueError("max_window_bins must be at least 2")
         if config["time_range"] <= 0:
             raise ValueError("time_range must be positive")
+        seconds = config.get("analysis_window_seconds")
+        self.analysis_window = (
+            timedelta(seconds=seconds) if seconds is not None else None
+        )
+        if self.analysis_window is not None and self.analysis_window <= timedelta(0):
+            raise ValueError("analysis_window_seconds must be positive")
         super().__init__(consume_topic, produce_topics, config)
         self.ensemble_config = config["ensemble"]
         self._split_batch_suspicious: bool | None = None
@@ -157,6 +163,8 @@ class StreamADInspector(InspectorBase):
         self.anomalies = []
         step = np.timedelta64(self.time_range, self.time_type)
         max_span = step * (self.max_window_bins - 1)
+        if self.analysis_window is not None:
+            max_span = min(max_span, np.timedelta64(self.analysis_window))
 
         events = sorted(
             (

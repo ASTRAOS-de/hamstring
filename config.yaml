@@ -173,7 +173,7 @@ pipeline:
       score_threshold: 0.5
       time_type: ms
       time_range: 20
-      max_window_bins: 6001  # 120 seconds at 20 ms, including the first bin.
+      analysis_window_seconds: 120
       acceleration:
         enabled: true
         device: auto
