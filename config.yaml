@@ -89,7 +89,7 @@ pipeline:
             max_workers: 1
       monitoring.agent:
         executor: thread
-        max_workers: 1
+        max_workers: 3
   log_storage:
     logserver:
       input_file: "/opt/file.txt"
@@ -118,33 +118,32 @@ pipeline:
           - [ "size", RegEx, '^\d+$' ]
         batch_handler_config_override:
           batch_timeout: 30
-      - name: "domainator_collector"
-        protocol_base: dns
-        required_log_information:
-          - [ "ts", Timestamp, "%Y-%m-%dT%H:%M:%S" ]
-          - [ "status_code", ListItem, [ "NOERROR", "NXDOMAIN" ], [ "NXDOMAIN" ] ]
-          - [ "src_ip", IpAddress ]
-          - [ "dns_server_ip", IpAddress ]
-          - [ "domain_name", RegEx, '^(?=.{1,253}$)((?!-)[A-Za-z0-9-]{1,63}(?<!-)\.)+[A-Za-z]{2,63}$' ]
-          - [ "record_type", ListItem, [ "A", "AAAA" ] ]
-          - [ "size", RegEx, '^\d+$' ]
+      # Enable the collector, filter, inspector, and detector together for Domainator.
+      # - name: "domainator_collector"
+      #   protocol_base: dns
+      #   required_log_information:
+      #     - [ "ts", Timestamp, "%Y-%m-%dT%H:%M:%S" ]
+      #     - [ "status_code", ListItem, [ "NOERROR", "NXDOMAIN" ], [ "NXDOMAIN" ] ]
+      #     - [ "src_ip", IpAddress ]
+      #     - [ "dns_server_ip", IpAddress ]
+      #     - [ "domain_name", RegEx, '^(?=.{1,253}$)((?!-)[A-Za-z0-9-]{1,63}(?<!-)\.)+[A-Za-z]{2,63}$' ]
+      #     - [ "record_type", ListItem, [ "A", "AAAA" ] ]
+      #     - [ "size", RegEx, '^\d+$' ]
 
   log_filtering:
     - name: "dga_filter"
       # method to apply for rule based prefiltering according to the needs
       relevance_method: check_dga_relevance
       collector_name: dga_collector
-    - name: "domainator_filter"
-      # Forward only DNS names with at least one label above the registrable
-      # domain. For example: api.example.com passes; example.com and
-      # amazon.co.uk do not.
-      relevance_method: check_domainator_relevance
-      collector_name: domainator_collector
-      dns_allowlist:
-        enabled: false
-        files: []
-        urls: []
-        refresh_minutes: 60
+    # - name: "domainator_filter"
+    #   # Forward only DNS names with a label above the registrable domain.
+    #   relevance_method: check_domainator_relevance
+    #   collector_name: domainator_collector
+    #   dns_allowlist:
+    #     enabled: false
+    #     files: []
+    #     urls: []
+    #     refresh_minutes: 60
         # capture:
         #   name: known-benign-baseline
         #   names: [pcap-a, pcap-b]
@@ -179,12 +178,12 @@ pipeline:
         device: auto
         backend: auto
         fallback_to_cpu: true
-    - name: domainator_inspector
-      inspector_module_name: "no_inspector"
-      inspector_class_name: "NoInspector"
-      prefilter_name: domainator_filter
-      acceleration:
-        enabled: false
+    # - name: domainator_inspector
+    #   inspector_module_name: "no_inspector"
+    #   inspector_class_name: "NoInspector"
+    #   prefilter_name: domainator_filter
+    #   acceleration:
+    #     enabled: false
 
   data_analysis:
     - name: "RF-dga_detector"
@@ -296,16 +295,13 @@ pipeline:
     plugins: []
   monitoring:
     kafka_consumer:
-      # Keep the uncommitted replay window bounded. ClickHouse already flushes
-      # each table every 50 rows, so a much larger Kafka batch does not create
-      # larger ClickHouse inserts; it only delays the Kafka offset commit.
-      batch_size: 500
-      # Match the ClickHouse partial-batch window. A shorter timeout forces
-      # sparse tables into many small synchronous inserts.
-      timeout_ms: 2000
+      # Each fetch spans several tables. Give busy tables room to reach a
+      # full insert while bounding how long sparse tables wait for a flush.
+      batch_size: 8000
+      timeout_ms: 1000
     clickhouse_connector:
-      batch_size: 50  # do not set higher
-      batch_timeout: 2.0
+      batch_size: 1000
+      batch_timeout: 1.0
       # Keep a sink outage well below Kafka's max-poll interval. The monitoring
       # agent leaves its consumer group before longer reconnect attempts.
       connect_timeout_seconds: 10
@@ -315,7 +311,7 @@ pipeline:
   zeek:
     sensors:
       zeek:
-        static_analysis: false
+        static_analysis: true
         protocols:
           - dns
         interfaces:
@@ -366,16 +362,15 @@ environment:
     #   pipeline-inspector_to_detector-domainator:
     #     size: 5
   kafka_topics:
-    # Topics without a stage/exact override are low-volume monitoring topics.
-    # Kafka retention limits apply per partition; keep these topics at one
-    # partition so their aggregate disk footprint remains predictable.
-    partitions: 1
+    # Monitoring topics use these defaults. Three partitions let the three
+    # monitoring workers each consume a partition of every monitoring topic.
+    partitions: 3
     replication_factor: 3
     auto_expand_partitions: true
     config:
       cleanup.policy: delete
-      retention.ms: 900000
-      retention.bytes: 67108864
+      retention.ms: 1800000
+      retention.bytes: 134217728  # 128 MiB per partition
       segment.bytes: 16777216
     stages:
       logserver_in:
@@ -388,7 +383,7 @@ environment:
         partitions: 3
         replication_factor: 3
         config:
-          retention.ms: 1800000
+          retention.ms: 3600000  # 1 hour
           retention.bytes: 134217728
       batch_sender_to_prefilter:
         partitions: 3

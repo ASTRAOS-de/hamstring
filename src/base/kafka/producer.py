@@ -224,11 +224,18 @@ class ExactlyOnceKafkaProduceHandler(KafkaProduceHandler):
             retryable=(KafkaException, RuntimeError, OSError),
         )
 
-    def produce(self, topic: str, data: str, key: None | str = None) -> None:
+    def produce(
+        self,
+        topic: str,
+        data: str,
+        key: str | None = None,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         if not data:
             return
 
-        record = KafkaProduceRecord(topic=topic, data=data, key=key)
+        record = KafkaProduceRecord(topic=topic, data=data, key=key, headers=headers)
         if self._transaction_records is not None:
             self._transaction_records.append(record)
             return
@@ -295,6 +302,7 @@ class ExactlyOnceKafkaProduceHandler(KafkaProduceHandler):
                         key=record.key,
                         value=record.data,
                         callback=kafka_delivery_report,
+                        **({"headers": record.headers} if record.headers else {}),
                     )
                 if consumer is not None:
                     self.producer.send_offsets_to_transaction(

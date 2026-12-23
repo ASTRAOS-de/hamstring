@@ -82,6 +82,30 @@ class TestSend(unittest.TestCase):
     @patch("src.logserver.server.ExactlyOnceKafkaProduceHandler")
     @patch("src.logserver.server.ExactlyOnceKafkaConsumeHandler")
     @patch("src.logserver.server.ClickHouseKafkaSender")
+    def test_routes_source_subnet_and_carries_message_id(
+        self, mock_clickhouse, mock_consumer, mock_producer
+    ):
+        topic = "pipeline-logserver_to_collector-dga_collector"
+        server = LogServer("hamstring_input-dns", [topic])
+        message_id = uuid.uuid4()
+        for address, expected in (
+            ("192.168.10.42", "192.168.10.0_24"),
+            ("192.168.10.87", "192.168.10.0_24"),
+            ("2001:db8:1::a", "2001:db8:1::_64"),
+        ):
+            with self.subTest(address=address):
+                message = f'{{"src_ip":"{address}"}}'
+                server.send(message_id, message)
+                mock_producer.return_value.produce.assert_called_with(
+                    topic=topic,
+                    data=message,
+                    key=expected,
+                    headers={"hamstring-server-message-id": str(message_id)},
+                )
+
+    @patch("src.logserver.server.ExactlyOnceKafkaProduceHandler")
+    @patch("src.logserver.server.ExactlyOnceKafkaConsumeHandler")
+    @patch("src.logserver.server.ClickHouseKafkaSender")
     def test_send(
         self,
         mock_clickhouse,

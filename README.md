@@ -139,8 +139,47 @@ If you want to ingest data to the pipeline, you can do so via the zeek container
 
 The [DNS allowlist configuration guide](docs/configuration.rst) explains how to use a local list, capture a baseline from live DNS traffic or a PCAP, and reuse the saved baseline for later analysis.
 
+#### Scaling collectors
+
+The logserver uses the destination collector's configured subnet as the Kafka key and carries the message UUID in a
+Kafka header. Collectors also accept older records that carry the UUID as their key. Before enabling multiple workers
+on an existing stack, pause ingestion and let the logserver and collector queues drain. Rebuild the collector before
+the logserver, then resume ingestion after both are ready. Each collector topic currently has three partitions.
+Keep the partition count fixed during a benchmark so subnet assignments remain comparable.
+
 ### Monitoring
 To monitor the system and observe its real-time behavior, multiple Grafana dashboards have been set up.
+
+The monitoring agent runs three workers in one Kafka consumer group. Each `clickhouse_*` topic starts with three
+partitions and is configured for 30 minutes or 128 MiB per partition. With three replicas, the 14 monitoring
+topics can hold about 15.75 GiB across the brokers at the configured size limits, plus segment and index overhead.
+Each worker reads up to 8,000 Kafka records or waits up to one second to collect a batch. It writes up to 1,000 rows
+per ClickHouse insert for each table and commits the Kafka batch after all writes succeed.
+
+For an existing dev stack, update retention on the monitoring topics in place, then restart the agent. The agent
+expands existing monitoring topics to at least three partitions at startup, keeping the existing consumer offsets.
+Run this from the repository root with Kafka and the monitoring agent already running.
+
+```bash
+(
+  set -e
+  topics=$(docker compose -f docker/docker-compose.yml exec -T kafka1 \
+    kafka-topics --bootstrap-server kafka1:19092 --list)
+  while IFS= read -r topic; do
+    case "$topic" in
+      clickhouse_*)
+        docker compose -f docker/docker-compose.yml exec -T kafka1 \
+          kafka-configs --bootstrap-server kafka1:19092 --alter \
+          --entity-type topics --entity-name "$topic" \
+          --add-config retention.bytes=134217728,retention.ms=1800000 </dev/null
+        ;;
+    esac
+  done <<< "$topics"
+  docker compose -f docker/docker-compose.yml --profile dev restart monitoring_agent-dev
+)
+```
+
+For the production Compose profile, use `--profile prod restart monitoring_agent` on the last line.
 
 Have a look at the following pictures showing examples of how these dashboards might look at runtime.
 

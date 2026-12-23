@@ -46,6 +46,11 @@ class BufferedBatch:
         self.buffer = {}  # Former batch with previous messages
         self._buffer_expiry: dict[str, float] = {}
         self._buffer_lock = Lock()
+        self._next_fill_sample = 0.0
+        self._batch_peak = 0
+        self._batch_peak_at = None
+        self._reported_batch_count = 0
+        self._reported_buffer_count = 0
         self._buffer_lookback = datetime.timedelta(seconds=buffer_lookback_seconds)
         if self._buffer_lookback < datetime.timedelta(0):
             raise ValueError("buffer_lookback_seconds must be non-negative")
@@ -147,14 +152,48 @@ class BufferedBatch:
                 )
             )
 
-        self.fill_levels.insert(
-            dict(
-                timestamp=datetime.datetime.now(),
-                stage=module_name,
-                entry_type="total_loglines_in_batches",
-                entry_count=self.get_message_count_for_batch(),
+        self._sample_fill_levels(time.monotonic())
+
+    def _sample_fill_levels(self, now: float) -> None:
+        """Publish changed fill levels at most once per second, including short peaks."""
+        if now < self._next_fill_sample:
+            return
+        self._next_fill_sample = now + 1.0
+        timestamp = datetime.datetime.now()
+        batch_count = self.get_message_count_for_batch()
+        buffer_count = self.get_message_count_for_buffer()
+        if self._batch_peak > max(batch_count, self._reported_batch_count):
+            self.fill_levels.insert(
+                dict(
+                    timestamp=self._batch_peak_at,
+                    stage=module_name,
+                    entry_type="total_loglines_in_batches",
+                    entry_count=self._batch_peak,
+                )
             )
-        )
+            self._reported_batch_count = self._batch_peak
+        if batch_count != self._reported_batch_count:
+            self.fill_levels.insert(
+                dict(
+                    timestamp=timestamp,
+                    stage=module_name,
+                    entry_type="total_loglines_in_batches",
+                    entry_count=batch_count,
+                )
+            )
+            self._reported_batch_count = batch_count
+        if buffer_count != self._reported_buffer_count:
+            self.fill_levels.insert(
+                dict(
+                    timestamp=timestamp,
+                    stage=module_name,
+                    entry_type="total_loglines_in_buffer",
+                    entry_count=buffer_count,
+                )
+            )
+            self._reported_buffer_count = buffer_count
+        self._batch_peak = 0
+        self._batch_peak_at = None
 
     def get_message_count_for_batch(self) -> int:
         """Returns the total number of messages across all batches.
@@ -288,28 +327,16 @@ class BufferedBatch:
                     self._buffer_expiry[key] = (
                         now + self._buffer_lookback.total_seconds()
                     )
+            batch_count = self.get_message_count_for_batch()
+            if batch_count > self._batch_peak:
+                self._batch_peak = batch_count
+                self._batch_peak_at = timestamp
             del self.batch[key]
 
             # Batch ID is not needed anymore
             del self.batch_id[key]
 
-            self.fill_levels.insert(
-                dict(
-                    timestamp=datetime.datetime.now(),
-                    stage=module_name,
-                    entry_type="total_loglines_in_batches",
-                    entry_count=self.get_message_count_for_batch(),
-                )
-            )
-
-            self.fill_levels.insert(
-                dict(
-                    timestamp=datetime.datetime.now(),
-                    stage=module_name,
-                    entry_type="total_loglines_in_buffer",
-                    entry_count=self.get_message_count_for_buffer(),
-                )
-            )
+            self._sample_fill_levels(now)
 
             return data
 
@@ -325,15 +352,7 @@ class BufferedBatch:
             for key in expired:
                 del self._buffer_expiry[key]
                 del self.buffer[key]
-        if expired:
-            self.fill_levels.insert(
-                dict(
-                    timestamp=datetime.datetime.now(),
-                    stage=module_name,
-                    entry_type="total_loglines_in_buffer",
-                    entry_count=self.get_message_count_for_buffer(),
-                )
-            )
+        self._sample_fill_levels(now)
 
     def get_stored_keys(self) -> set:
         """Retrieves all keys stored in either the batch or the buffer.

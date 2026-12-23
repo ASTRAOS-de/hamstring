@@ -1,7 +1,7 @@
 import datetime
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.logcollector.batch_handler import BufferedBatch
 
@@ -768,13 +768,38 @@ class TestCompleteBatch(unittest.TestCase):
         current = '{"ts": "2026-01-01T10:00:01"}'
         sut = BufferedBatch(collector_name="test_collector", buffer_lookback_seconds=60)
         with patch(
-            "src.logcollector.batch_handler.time.monotonic", side_effect=[10, 71]
+            "src.logcollector.batch_handler.time.monotonic",
+            side_effect=[10, 10, 71, 71],
         ):
             sut.add_message(key, uuid.uuid4(), old)
             sut.complete_batch(key)
             sut.add_message(key, uuid.uuid4(), current)
             batch = sut.complete_batch(key)
         self.assertEqual(batch["data"], [current])
+
+    @patch("src.logcollector.batch_handler.ClickHouseKafkaSender")
+    @patch("src.logcollector.batch_handler.time.monotonic")
+    def test_fill_levels_keep_peak_without_emitting_every_change(
+        self, clock, mock_clickhouse
+    ):
+        clock.return_value = 10
+        batch = BufferedBatch("collector")
+        batch.fill_levels = Mock()
+        message = '{"ts": "2026-01-01T10:00:00"}'
+        batch.add_message("subnet", uuid.uuid4(), message)
+        batch.add_message("subnet", uuid.uuid4(), message)
+        batch.add_message("subnet", uuid.uuid4(), message)
+        batch.complete_batch("subnet")
+        batch.fill_levels.insert.assert_called_once()
+
+        clock.return_value = 11
+        batch.expire_buffer()
+        batch_counts = [
+            call.args[0]["entry_count"]
+            for call in batch.fill_levels.insert.call_args_list
+            if call.args[0]["entry_type"] == "total_loglines_in_batches"
+        ]
+        self.assertEqual(batch_counts, [1, 3, 0])
 
     @patch("src.logcollector.batch_handler.ClickHouseKafkaSender")
     def test_complete_batch_variant_4(self, mock_clickhouse):

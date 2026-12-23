@@ -34,7 +34,7 @@ def get_zeek_sensor_topic_base_names(config: dict) -> set:
 
 
 # TODO: test this method!
-def get_batch_configuration(collector_name: str) -> dict:
+def get_batch_configuration(collector_name: str, *, config: dict | None = None) -> dict:
     """
     Method to combine custom batch_handler configuartions per logcollector with the default ones.
     Yields a dict where custom configurations override default ones. If no custom value is specified,
@@ -45,7 +45,8 @@ def get_batch_configuration(collector_name: str) -> dict:
     Returns:
         Dictionairy with the complete batch_handler configuration (e.g. ipv4_prefix_length, batch_size, etc. )
     """
-    config = setup_config()
+    if config is None:
+        config = setup_config()
     default_configuration = config["pipeline"]["log_collection"][
         "default_batch_handler_config"
     ]
@@ -224,6 +225,23 @@ def normalize_ipv6_address(
 
     net = ipaddress.IPv6Network((address, prefix_length), strict=False)
     return net.network_address, prefix_length
+
+
+def get_subnet_id(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address, prefixes: dict
+) -> str:
+    """Use the same subnet key for routing and collector batch state."""
+    if isinstance(address, ipaddress.IPv4Address):
+        network, prefix = normalize_ipv4_address(
+            address, prefixes["ipv4_prefix_length"]
+        )
+    elif isinstance(address, ipaddress.IPv6Address):
+        network, prefix = normalize_ipv6_address(
+            address, prefixes["ipv6_prefix_length"]
+        )
+    else:
+        raise ValueError("Unsupported IP address type")
+    return f"{network}_{prefix}"
 
 
 def generate_collisions_resistant_uuid():

@@ -113,7 +113,14 @@ class TestFetch(unittest.TestCase):
         mock_logline_handler,
     ):
         mock_consume_handler = MagicMock()
-        source_message = ConsumedKafkaMessage("key1", "value1", "topic1", 0, 1)
+        message_id = str(uuid.uuid4())
+        raw_message = MagicMock()
+        raw_message.headers.return_value = [
+            ("hamstring-server-message-id", message_id.encode("ascii"))
+        ]
+        source_message = ConsumedKafkaMessage(
+            "192.168.10.0_24", "value1", "topic1", 0, 1, raw_message=raw_message
+        )
         mock_consume_handler.consume_batch.side_effect = [
             [],
             [source_message],
@@ -140,7 +147,7 @@ class TestFetch(unittest.TestCase):
         with patch.object(self.sut, "fetch", new=fetch_wrapper):
             self.sut.fetch()
 
-        mock_send.assert_called_once()
+        self.assertEqual(message_id, mock_send.call_args.kwargs["server_message_id"])
         self.sut.batch_handler.expire_buffer.assert_called_once_with()
         self.sut.batch_handler.flush.assert_called_once_with()
         self.sut.batch_handler.kafka_produce_handler.transaction_batch.assert_called_once_with(

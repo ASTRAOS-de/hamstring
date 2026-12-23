@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 
+SERVER_MESSAGE_ID_HEADER = "hamstring-server-message-id"
+
 
 @dataclass(frozen=True)
 class ConsumedKafkaMessage:
@@ -15,6 +17,13 @@ class ConsumedKafkaMessage:
     raw_message: object | None = field(default=None, repr=False, compare=False)
     assignment_epoch: int | None = field(default=None, repr=False, compare=False)
 
+    def header(self, name: str) -> bytes | None:
+        if self.raw_message is not None:
+            for key, value in self.raw_message.headers() or ():
+                if key == name:
+                    return value
+        return None
+
 
 @dataclass(frozen=True)
 class KafkaProduceRecord:
@@ -23,3 +32,4 @@ class KafkaProduceRecord:
     topic: str
     data: str
     key: str | None = None
+    headers: dict[str, str] | None = None

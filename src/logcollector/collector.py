@@ -11,6 +11,7 @@ from src.base.clickhouse_kafka_sender import ClickHouseKafkaSender
 from src.base.kafka import (
     ExactlyOnceKafkaConsumeHandler,
 )
+from src.base.kafka.records import SERVER_MESSAGE_ID_HEADER
 from src.base.logline_handler import LoglineHandler
 from src.base import utils
 from src.base.execution import (
@@ -162,10 +163,15 @@ class LogCollector:
                             "LogCollector received a Kafka record without data."
                         )
                     logger.debug(f"From Kafka: '{source_message.value}'")
+                    message_id = source_message.header(SERVER_MESSAGE_ID_HEADER)
                     self.send(
                         datetime.datetime.now(),
                         source_message.value,
-                        server_message_id=source_message.key,
+                        server_message_id=(
+                            message_id.decode("ascii", errors="replace")
+                            if message_id is not None
+                            else source_message.key
+                        ),
                     )
                 self.batch_handler.flush()
 
@@ -187,7 +193,7 @@ class LogCollector:
             timestamp_in (datetime.datetime): Timestamp when the log line entered the pipeline
             message (str): Raw log line message in JSON format
             server_message_id (str | uuid.UUID | None): Optional LogServer message id
-                received as the Kafka key.
+                received in the Kafka header or the legacy UUID key.
         """
         server_message_uuid = self._parse_server_message_id(server_message_id)
         try:
@@ -297,18 +303,7 @@ class LogCollector:
             ValueError: If the address is neither IPv4 nor IPv6 address type
 
         """
-        if isinstance(address, ipaddress.IPv4Address):
-            normalized_ip_address, prefix_length = utils.normalize_ipv4_address(
-                address, self.batch_configuration["subnet_id"]["ipv4_prefix_length"]
-            )
-        elif isinstance(address, ipaddress.IPv6Address):
-            normalized_ip_address, prefix_length = utils.normalize_ipv6_address(
-                address, self.batch_configuration["subnet_id"]["ipv6_prefix_length"]
-            )
-        else:
-            raise ValueError("Unsupported IP address type")
-
-        return f"{normalized_ip_address}_{prefix_length}"
+        return utils.get_subnet_id(address, self.batch_configuration["subnet_id"])
 
 
 def build_logcollector_worker(

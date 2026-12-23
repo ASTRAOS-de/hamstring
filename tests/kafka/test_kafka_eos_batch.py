@@ -30,7 +30,9 @@ class TestTransactionalBatch(unittest.TestCase):
         handler = ExactlyOnceKafkaProduceHandler()
 
         with handler.transaction_batch(consumer, source_messages):
-            handler.produce("output", "first", key="routing-key")
+            handler.produce(
+                "output", "first", key="routing-key", headers={"message-id": "id"}
+            )
             handler.produce("output", "second", key="routing-key")
 
         producer.begin_transaction.assert_called_once_with()
@@ -41,6 +43,7 @@ class TestTransactionalBatch(unittest.TestCase):
                     key="routing-key",
                     value="first",
                     callback=unittest.mock.ANY,
+                    headers={"message-id": "id"},
                 ),
                 call(
                     topic="output",

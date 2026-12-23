@@ -1,5 +1,7 @@
 import asyncio
 import datetime
+import ipaddress
+import json
 import os
 import sys
 import uuid
@@ -11,8 +13,14 @@ from src.base.kafka import (
     ExactlyOnceKafkaConsumeHandler,
     ExactlyOnceKafkaProduceHandler,
 )
+from src.base.kafka.records import SERVER_MESSAGE_ID_HEADER
 from src.base.clickhouse_kafka_sender import ClickHouseKafkaSender
-from src.base.utils import setup_config, get_zeek_sensor_topic_base_names
+from src.base.utils import (
+    get_batch_configuration,
+    get_subnet_id,
+    get_zeek_sensor_topic_base_names,
+    setup_config,
+)
 from src.base.execution import (
     create_pipeline_executor,
     run_thread_worker_pool,
@@ -51,6 +59,12 @@ class LogServer:
 
         self.consume_topic = consume_topic
         self.produce_topics = produce_topics
+        self.collector_prefixes = {
+            f"{PRODUCE_TOPIC_PREFIX}-{collector['name']}": get_batch_configuration(
+                collector["name"], config=config
+            )["subnet_id"]
+            for collector in COLLECTORS
+        }
 
         self.kafka_consume_handler = ExactlyOnceKafkaConsumeHandler(
             consume_topic, stage=module_name
@@ -92,12 +106,30 @@ class LogServer:
             message_id (uuid.UUID): UUID of the message to be sent.
             message (str): Message to be sent.
         """
-        for topic in self.produce_topics:
-            self.kafka_produce_handler.produce(
-                topic=topic,
-                data=message,
-                key=str(message_id),
+        try:
+            fields = json.loads(message)
+            address = (
+                ipaddress.ip_address(fields.get("src_ip"))
+                if isinstance(fields, dict)
+                else None
             )
+        except ValueError:
+            address = None
+
+        for topic in self.produce_topics:
+            prefixes = self.collector_prefixes.get(topic)
+            if address is None or prefixes is None:
+                # The collector still validates and accounts for malformed inputs.
+                self.kafka_produce_handler.produce(
+                    topic=topic, data=message, key=str(message_id)
+                )
+            else:
+                self.kafka_produce_handler.produce(
+                    topic=topic,
+                    data=message,
+                    key=get_subnet_id(address, prefixes),
+                    headers={SERVER_MESSAGE_ID_HEADER: str(message_id)},
+                )
             logger.debug(f"Sent: '{message}' to topic {topic}")
 
         self.server_logs_timestamps.insert(

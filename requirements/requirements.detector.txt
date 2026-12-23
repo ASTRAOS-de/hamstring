@@ -1,5 +1,6 @@
 xgboost
-scikit-learn
+# The bundled RF-DGA model was serialized with this scikit-learn release.
+scikit-learn==1.5.2
 pandas
 requests
 colorlog
